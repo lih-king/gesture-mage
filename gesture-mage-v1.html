@@ -1,0 +1,1047 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+<title>手势法师 Gesture Mage v1</title>
+<style>
+  :root {
+    --bg: #0a0614;
+    --neon: #00f0ff;
+    --neon2: #ff3ec8;
+    --neon3: #a855f7;
+    --warn: #ff4d6d;
+    --ok: #39ff14;
+    --text: #e8e0ff;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%; height: 100%;
+    overflow: hidden;
+    background: var(--bg);
+    color: var(--text);
+    font-family: "Segoe UI", system-ui, sans-serif;
+    touch-action: none;
+  }
+  #gameCanvas {
+    display: block;
+    width: 100vw;
+    height: 100vh;
+    background: radial-gradient(ellipse at center, #1a0b2e 0%, #050208 100%);
+  }
+  #video {
+    position: absolute;
+    width: 160px; height: 120px;
+    bottom: 12px; right: 12px;
+    border: 1px solid var(--neon);
+    border-radius: 6px;
+    transform: scaleX(-1);
+    opacity: 0.65;
+    z-index: 5;
+    pointer-events: none;
+  }
+  #hud {
+    position: absolute; top: 0; left: 0; right: 0;
+    padding: 12px 16px;
+    pointer-events: none;
+    z-index: 10;
+    display: flex; justify-content: space-between; align-items: flex-start;
+    font-size: 14px;
+    text-shadow: 0 0 8px #000;
+  }
+  .hud-left, .hud-right { display: flex; flex-direction: column; gap: 6px; }
+  .bar {
+    width: 180px; height: 10px;
+    background: rgba(255,255,255,0.12);
+    border: 1px solid var(--neon);
+    border-radius: 5px;
+    overflow: hidden;
+  }
+  .bar > div { height: 100%; transition: width 0.1s; }
+  .hp-fill { background: linear-gradient(90deg, #ff4d6d, #ff9a6c); }
+  .ult-fill { background: linear-gradient(90deg, #a855f7, #00f0ff); }
+  #titleScreen, #gameOverScreen {
+    position: absolute; inset: 0;
+    display: flex; flex-direction: column;
+    align-items: center; justify-content: center;
+    background: rgba(5,2,12,0.85);
+    z-index: 20;
+    text-align: center;
+    gap: 18px;
+  }
+  h1 {
+    font-size: 56px;
+    background: linear-gradient(90deg, var(--neon), var(--neon2));
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+    letter-spacing: 4px;
+    text-shadow: 0 0 20px rgba(0,240,255,0.4);
+  }
+  .subtitle { opacity: 0.8; font-size: 18px; }
+  button, .btn {
+    pointer-events: auto;
+    background: transparent;
+    border: 1px solid var(--neon);
+    color: var(--neon);
+    padding: 10px 28px;
+    font-size: 16px;
+    border-radius: 6px;
+    cursor: pointer;
+    letter-spacing: 1px;
+    transition: all 0.15s;
+  }
+  button:hover, .btn:hover {
+    background: var(--neon);
+    color: #000;
+    box-shadow: 0 0 16px var(--neon);
+  }
+  #debugToggle {
+    position: absolute;
+    top: 12px; right: 12px;
+    z-index: 30;
+    padding: 6px 12px;
+    font-size: 12px;
+  }
+  #debugPanel {
+    position: absolute;
+    top: 48px; right: 12px;
+    width: 280px;
+    max-height: 70vh;
+    overflow-y: auto;
+    background: rgba(10,6,20,0.92);
+    border: 1px solid var(--neon3);
+    border-radius: 8px;
+    padding: 12px;
+    font-size: 11px;
+    font-family: ui-monospace, monospace;
+    z-index: 30;
+    pointer-events: auto;
+    display: none;
+  }
+  #debugPanel.open { display: block; }
+  #debugPanel label { display: block; margin: 4px 0; }
+  .status-grace { color: #ffaa00; }
+  .status-ok { color: var(--ok); }
+  .status-err { color: var(--warn); }
+  #toast {
+    position: absolute;
+    bottom: 20%;
+    left: 50%;
+    transform: translateX(-50%);
+    background: rgba(0,0,0,0.7);
+    padding: 8px 16px;
+    border-radius: 4px;
+    border: 1px solid var(--neon);
+    z-index: 15;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 0.3s;
+  }
+  #toast.show { opacity: 1; }
+</style>
+</head>
+<body>
+<canvas id="gameCanvas"></canvas>
+<video id="video" autoplay playsinline muted></video>
+
+<div id="hud">
+  <div class="hud-left">
+    <div>HP <span id="hpText">100/100</span></div>
+    <div class="bar"><div class="hp-fill" id="hpBar" style="width:100%"></div></div>
+    <div>ULT <span id="ultText">25/100</span> <span id="ultReady" style="color:#39ff14;display:none">READY</span></div>
+    <div class="bar"><div class="ult-fill" id="ultBar" style="width:25%"></div></div>
+  </div>
+  <div class="hud-right" style="text-align:right">
+    <div id="waveText">波次 1/3 · 初试法阵</div>
+    <div id="timeText">剩余 10.0s</div>
+    <div id="scoreText">分数 0 · 击杀 0</div>
+    <div id="sourceText">输入: 键鼠</div>
+  </div>
+</div>
+
+<div id="titleScreen">
+  <h1>手势法师</h1>
+  <div class="subtitle">Gesture Mage v1 · 奥术弹幕</div>
+  <p style="max-width:480px;opacity:0.75;line-height:1.6">
+    捏合（或鼠标左键）发射基础法术 · 握拳蓄力 150ms（或按住 F / 空格）释放清屏大招<br>
+    手势优先 · 键鼠热切换兜底 · 短暂丢帧保位停火
+  </p>
+  <button id="startBtn">开始游戏</button>
+  <div style="font-size:12px;opacity:0.5;margin-top:8px">允许摄像头以启用手势 · 拒绝则纯键鼠可玩</div>
+</div>
+
+<div id="gameOverScreen" style="display:none">
+  <h1 style="font-size:42px">法术耗尽</h1>
+  <div id="finalScore" style="font-size:24px">分数 0</div>
+  <button id="restartBtn">再来一局</button>
+</div>
+
+<button id="debugToggle">调试</button>
+<div id="debugPanel">
+  <strong>Debug Snapshot</strong>
+  <div id="debugContent"></div>
+  <hr style="border-color:#333;margin:8px 0">
+  <label>模式覆盖:
+    <select id="modeOverride">
+      <option value="auto">auto</option>
+      <option value="gesture">gesture</option>
+      <option value="mouse">mouse</option>
+      <option value="keyboard">keyboard</option>
+    </select>
+  </label>
+</div>
+
+<div id="toast"></div>
+
+<script type="module">
+import { HandLandmarker, FilesetResolver } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.17/vision_bundle.mjs";
+
+// ============ Config (严格来自 gameConfig.ts) ============
+const CFG = {
+  maxDeltaSec: 0.05,
+  arenaMarginRatio: 0.08,
+  gesture: {
+    positionEmaAlpha: 0.35,
+    metricEmaAlpha: 0.4,
+    pinchEnterThreshold: 0.28,
+    pinchExitThreshold: 0.4,
+    fistEnterThreshold: 0.52,
+    fistExitThreshold: 0.65,
+    fistHoldDurationMs: 150,
+    trackingGraceMs: 260,
+    holdPositionAfterLostMs: 320,
+    reacquireCeasefireMs: 140,
+  },
+  player: {
+    maxHp: 100,
+    moveLerpSpeed: 18,
+    hitRadiusPx: 10,
+    invulnDurationSec: 1.0,
+    basicDamage: 15,
+    basicSpeedPxPerSec: 700,
+    basicCooldownMs: 180,
+    basicRadiusPx: 8,
+    ultMaxCharge: 100,
+    ultStartCharge: 25,
+    ultDamage: 60,
+    ultRadiusPx: 9999,
+    ultClearBulletsForScore: true,
+    chargePerHit: 6,
+    chargePerKill: 15,
+    chargePerSec: 3,
+  },
+  feedback: {
+    hitFlashMs: 65,
+    screenShakeMs: 140,
+    screenShakeIntensityPx: 7,
+    hitstopMs: 40,
+  },
+};
+
+const WAVE_CONFIGS = [
+  {
+    wave: 1, name: '初试法阵', durationSec: 10, intermissionSec: 1.5,
+    spawns: [
+      { enemyType: 'floater', count: 5, spawnIntervalSec: 1.6, startDelaySec: 0.5, bulletPattern: 'straight', bulletSpeedPxPerSec: 175, fireIntervalSec: 1.8, enemyHp: 30 },
+    ],
+  },
+  {
+    wave: 2, name: '棱镜交叉', durationSec: 12, intermissionSec: 1.5,
+    spawns: [
+      { enemyType: 'floater', count: 6, spawnIntervalSec: 1.5, startDelaySec: 0.4, bulletPattern: 'aimed', bulletSpeedPxPerSec: 210, fireIntervalSec: 1.5, enemyHp: 45 },
+      { enemyType: 'spinner', count: 2, spawnIntervalSec: 4.5, startDelaySec: 2.5, bulletPattern: 'fan', bulletSpeedPxPerSec: 195, fireIntervalSec: 2.0, enemyHp: 75 },
+    ],
+  },
+  {
+    wave: 3, name: '奥术风暴', durationSec: 14, intermissionSec: 2.0,
+    spawns: [
+      { enemyType: 'floater', count: 7, spawnIntervalSec: 1.4, startDelaySec: 0.3, bulletPattern: 'aimed', bulletSpeedPxPerSec: 245, fireIntervalSec: 1.25, enemyHp: 60 },
+      { enemyType: 'spinner', count: 4, spawnIntervalSec: 3.0, startDelaySec: 1.2, bulletPattern: 'ring', bulletSpeedPxPerSec: 220, fireIntervalSec: 1.75, enemyHp: 110 },
+    ],
+  },
+];
+
+// ============ DOM ============
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+const video = document.getElementById('video');
+const titleScreen = document.getElementById('titleScreen');
+const gameOverScreen = document.getElementById('gameOverScreen');
+const startBtn = document.getElementById('startBtn');
+const restartBtn = document.getElementById('restartBtn');
+const debugToggle = document.getElementById('debugToggle');
+const debugPanel = document.getElementById('debugPanel');
+const debugContent = document.getElementById('debugContent');
+const modeOverrideSel = document.getElementById('modeOverride');
+const toast = document.getElementById('toast');
+
+function showToast(msg, ms = 1800) {
+  toast.textContent = msg;
+  toast.classList.add('show');
+  setTimeout(() => toast.classList.remove('show'), ms);
+}
+
+// ============ Audio (Web Audio API 轻量合成) ============
+const AudioCtx = window.AudioContext || window.webkitAudioContext;
+let audioCtx = null;
+function ensureAudio() {
+  if (!audioCtx) audioCtx = new AudioCtx();
+  if (audioCtx.state === 'suspended') audioCtx.resume();
+}
+function playTone(freq, dur, type = 'sine', vol = 0.12, detune = 0) {
+  if (!audioCtx) return;
+  const o = audioCtx.createOscillator();
+  const g = audioCtx.createGain();
+  o.type = type;
+  o.frequency.value = freq;
+  o.detune.value = detune;
+  g.gain.setValueAtTime(vol, audioCtx.currentTime);
+  g.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + dur);
+  o.connect(g); g.connect(audioCtx.destination);
+  o.start();
+  o.stop(audioCtx.currentTime + dur);
+}
+const SFX = {
+  shoot: () => playTone(620, 0.08, 'square', 0.08),
+  hit: () => { playTone(220, 0.12, 'sawtooth', 0.1); playTone(140, 0.18, 'triangle', 0.06); },
+  kill: () => playTone(880, 0.15, 'sine', 0.1),
+  ult: () => { playTone(180, 0.4, 'sawtooth', 0.18); playTone(90, 0.5, 'sine', 0.12); },
+  hurt: () => playTone(90, 0.25, 'square', 0.15),
+  wave: () => playTone(440, 0.2, 'triangle', 0.08),
+};
+
+// ============ Gesture Filter (palmSize 归一化 + 迟滞 + 蓄力 + 丢帧保护) ============
+class GestureFilter {
+  constructor() {
+    this.reset();
+  }
+  reset() {
+    this.aimX = 0.5;
+    this.aimY = 0.5;
+    this.pinchRatio = null;
+    this.fistCurlRatio = null;
+    this.pinchActive = false;
+    this.fistActive = false;
+    this.fistHoldMs = 0;
+    this.lastSeenMs = 0;
+    this.lostStartMs = 0;
+    this.isLost = false;
+    this.holdPosition = false;
+    this.reacquireCeasefireUntil = 0;
+  }
+  // 计算 palmSize: 腕部(0) 到中指 MCP(9) 距离作为尺度
+  computePalmSize(lm) {
+    const dx = lm[9].x - lm[0].x;
+    const dy = lm[9].y - lm[0].y;
+    return Math.hypot(dx, dy) || 0.001;
+  }
+  // 捏合比 = 拇指尖(4)-食指尖(8) / palmSize
+  computePinchRatio(lm, palm) {
+    const dx = lm[4].x - lm[8].x;
+    const dy = lm[4].y - lm[8].y;
+    return Math.hypot(dx, dy) / palm;
+  }
+  // 握拳卷曲比: 各指尖到掌心中心的平均距离 / palmSize（越小越拳）
+  computeFistCurl(lm, palm) {
+    const palmPts = [0, 5, 9, 13, 17];
+    let cx = 0, cy = 0;
+    for (const p of palmPts) { cx += lm[p].x; cy += lm[p].y; }
+    cx /= palmPts.length;
+    cy /= palmPts.length;
+    const tips = [8, 12, 16, 20];
+    let sum = 0;
+    for (const i of tips) {
+      sum += Math.hypot(lm[i].x - cx, lm[i].y - cy);
+    }
+    return (sum / tips.length) / palm;
+  }
+  update(landmarks, nowMs, videoW, videoH) {
+    const g = CFG.gesture;
+    if (!landmarks || landmarks.length === 0) {
+      if (!this.isLost) {
+        this.isLost = true;
+        this.lostStartMs = nowMs;
+      }
+      const lostElapsed = nowMs - this.lostStartMs;
+      const grace = lostElapsed < g.trackingGraceMs;
+      const hold = lostElapsed < g.holdPositionAfterLostMs;
+      this.holdPosition = hold;
+      this.fistHoldMs = 0;
+      this.pinchActive = false;
+      this.fistActive = false;
+      return {
+        isTracked: false,
+        isTrackingGrace: grace,
+        holdPosition: hold,
+        aimX: this.aimX,
+        aimY: this.aimY,
+        pinchRatio: this.pinchRatio,
+        fistCurlRatio: this.fistCurlRatio,
+        fistHoldMs: 0,
+        gesturePose: 'none',
+        basic: false,
+        ultimate: false,
+      };
+    }
+    // 重新获取
+    if (this.isLost) {
+      this.isLost = false;
+      this.reacquireCeasefireUntil = nowMs + g.reacquireCeasefireMs;
+    }
+    this.lastSeenMs = nowMs;
+
+    const lm = landmarks[0];
+    const palm = this.computePalmSize(lm);
+    const rawPinch = this.computePinchRatio(lm, palm);
+    const rawFist = this.computeFistCurl(lm, palm);
+
+    // EMA 滤波
+    this.pinchRatio = this.pinchRatio == null ? rawPinch : this.pinchRatio + g.metricEmaAlpha * (rawPinch - this.pinchRatio);
+    this.fistCurlRatio = this.fistCurlRatio == null ? rawFist : this.fistCurlRatio + g.metricEmaAlpha * (rawFist - this.fistCurlRatio);
+
+    // 位置：中指 MCP 作为瞄准点，镜像 + 安全边距
+    let nx = 1 - lm[9].x; // 镜像
+    let ny = lm[9].y;
+    const m = CFG.arenaMarginRatio;
+    nx = Math.max(m, Math.min(1 - m, nx));
+    ny = Math.max(m, Math.min(1 - m, ny));
+    this.aimX += g.positionEmaAlpha * (nx - this.aimX);
+    this.aimY += g.positionEmaAlpha * (ny - this.aimY);
+
+    // 捏合迟滞
+    if (!this.pinchActive && this.pinchRatio < g.pinchEnterThreshold) this.pinchActive = true;
+    else if (this.pinchActive && this.pinchRatio > g.pinchExitThreshold) this.pinchActive = false;
+
+    // 握拳迟滞（curl 越小越拳，所以 enter 低、exit 高）
+    if (!this.fistActive && this.fistCurlRatio < g.fistEnterThreshold) this.fistActive = true;
+    else if (this.fistActive && this.fistCurlRatio > g.fistExitThreshold) this.fistActive = false;
+
+    // 握拳蓄力优先
+    let pose = 'open_palm';
+    if (this.fistActive) pose = 'fist';
+    else if (this.pinchActive) pose = 'pinch';
+
+    if (this.fistActive) this.fistHoldMs += 16; // 近似帧
+    else this.fistHoldMs = 0;
+
+    const ceasefire = nowMs < this.reacquireCeasefireUntil;
+    const basic = this.pinchActive && !this.fistActive && !ceasefire;
+    const ultimate = this.fistActive && this.fistHoldMs >= g.fistHoldDurationMs && !ceasefire;
+
+    return {
+      isTracked: true,
+      isTrackingGrace: false,
+      holdPosition: false,
+      aimX: this.aimX,
+      aimY: this.aimY,
+      pinchRatio: this.pinchRatio,
+      fistCurlRatio: this.fistCurlRatio,
+      fistHoldMs: this.fistHoldMs,
+      gesturePose: pose,
+      basic,
+      ultimate,
+    };
+  }
+}
+
+// ============ Input Adapter ============
+class InputAdapter {
+  constructor() {
+    this.modeOverride = 'auto';
+    this.mouseX = 0.5;
+    this.mouseY = 0.5;
+    this.mouseDown = false;
+    this.keys = new Set();
+    this.lastInputSource = 'mouse';
+    window.addEventListener('mousemove', e => {
+      const r = canvas.getBoundingClientRect();
+      this.mouseX = (e.clientX - r.left) / r.width;
+      this.mouseY = (e.clientY - r.top) / r.height;
+    });
+    window.addEventListener('mousedown', e => { if (e.button === 0) this.mouseDown = true; });
+    window.addEventListener('mouseup', e => { if (e.button === 0) this.mouseDown = false; });
+    window.addEventListener('keydown', e => {
+      this.keys.add(e.key.toLowerCase());
+      if (e.key === ' ') e.preventDefault();
+    });
+    window.addEventListener('keyup', e => this.keys.delete(e.key.toLowerCase()));
+  }
+  getFrame(gestureResult, nowMs) {
+    const override = this.modeOverride;
+    let useGesture = false;
+    if (override === 'gesture') useGesture = gestureResult.isTracked || gestureResult.isTrackingGrace;
+    else if (override === 'auto') useGesture = gestureResult.isTracked || gestureResult.isTrackingGrace;
+    else useGesture = false;
+
+    const source = useGesture ? 'gesture' : (this.keys.size > 0 ? 'keyboard' : 'mouse');
+    this.lastInputSource = source;
+
+    let aimX = this.mouseX, aimY = this.mouseY;
+    let basic = this.mouseDown;
+    let ultimate = this.keys.has('f') || this.keys.has(' ') || this.keys.has('z');
+    let hold = false;
+    let grace = false;
+    let pose = 'none';
+
+    if (useGesture) {
+      aimX = gestureResult.aimX;
+      aimY = gestureResult.aimY;
+      basic = gestureResult.basic;
+      ultimate = gestureResult.ultimate;
+      hold = gestureResult.holdPosition;
+      grace = gestureResult.isTrackingGrace;
+      pose = gestureResult.gesturePose;
+    }
+
+    // 键盘微移动兜底（当无鼠标时）
+    if (source === 'keyboard' && !useGesture) {
+      const speed = 0.012;
+      if (this.keys.has('arrowleft') || this.keys.has('a')) aimX -= speed;
+      if (this.keys.has('arrowright') || this.keys.has('d')) aimX += speed;
+      if (this.keys.has('arrowup') || this.keys.has('w')) aimY -= speed;
+      if (this.keys.has('arrowdown') || this.keys.has('s')) aimY += speed;
+      aimX = Math.max(0.05, Math.min(0.95, aimX));
+      aimY = Math.max(0.05, Math.min(0.95, aimY));
+      this.mouseX = aimX; this.mouseY = aimY;
+    }
+
+    return {
+      timestampMs: nowMs,
+      source,
+      isTrackingGrace: grace,
+      isHandTracked: gestureResult.isTracked,
+      aimNormX: aimX,
+      aimNormY: aimY,
+      holdPosition: hold,
+      basicAttackIntent: basic && !grace,
+      ultimateIntent: ultimate && !grace,
+      gesturePose: pose,
+    };
+  }
+}
+
+// ============ Game World / Combat / Renderer ============
+class Game {
+  constructor() {
+    this.phase = 'title';
+    this.hp = CFG.player.maxHp;
+    this.ultCharge = CFG.player.ultStartCharge;
+    this.score = 0;
+    this.kills = 0;
+    this.waveIndex = 0;
+    this.waveTime = 0;
+    this.intermission = 0;
+    this.player = { x: 0.5, y: 0.75, invuln: 0, flash: 0 };
+    this.enemies = [];
+    this.playerBullets = [];
+    this.enemyBullets = [];
+    this.particles = [];
+    this.basicCd = 0;
+    this.shake = 0;
+    this.hitstop = 0;
+    this.lastFrame = performance.now();
+    this.fps = 60;
+    this.frameCount = 0;
+    this.fpsTimer = 0;
+    this.gesture = new GestureFilter();
+    this.input = new InputAdapter();
+    this.handLandmarker = null;
+    this.cameraReady = false;
+    this.cameraError = null;
+    this.lastVideoTime = -1;
+    this.spawnState = [];
+    this.debug = {};
+  }
+
+  async initVision() {
+    try {
+      const vision = await FilesetResolver.forVisionTasks(
+        "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.17/wasm"
+      );
+      this.handLandmarker = await HandLandmarker.createFromOptions(vision, {
+        baseOptions: {
+          modelAssetPath: "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task",
+          delegate: "GPU",
+        },
+        runningMode: "VIDEO",
+        numHands: 1,
+        minHandDetectionConfidence: 0.5,
+        minHandPresenceConfidence: 0.5,
+        minTrackingConfidence: 0.5,
+      });
+      // 摄像头
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { width: 640, height: 480, facingMode: "user" },
+        audio: false,
+      });
+      video.srcObject = stream;
+      await video.play();
+      this.cameraReady = true;
+      showToast("手势已就绪 · 捏合开火 / 握拳蓄力");
+    } catch (e) {
+      console.warn("Vision init failed:", e);
+      this.cameraError = e.message || String(e);
+      this.cameraReady = false;
+      showToast("摄像头不可用 · 已切换纯键鼠模式");
+    }
+  }
+
+  start() {
+    ensureAudio();
+    this.phase = 'playing';
+    this.hp = CFG.player.maxHp;
+    this.ultCharge = CFG.player.ultStartCharge;
+    this.score = 0;
+    this.kills = 0;
+    this.waveIndex = 0;
+    this.waveTime = 0;
+    this.intermission = 0;
+    this.enemies = [];
+    this.playerBullets = [];
+    this.enemyBullets = [];
+    this.particles = [];
+    this.player.invuln = 0;
+    this.basicCd = 0;
+    this.startWave(0);
+    titleScreen.style.display = 'none';
+    gameOverScreen.style.display = 'none';
+    SFX.wave();
+  }
+
+  startWave(idx) {
+    if (idx >= WAVE_CONFIGS.length) {
+      this.phase = 'gameover';
+      document.getElementById('finalScore').textContent = `最终分数 ${this.score} · 击杀 ${this.kills}`;
+      gameOverScreen.style.display = 'flex';
+      return;
+    }
+    this.waveIndex = idx;
+    this.waveTime = 0;
+    this.intermission = 0;
+    const w = WAVE_CONFIGS[idx];
+    this.spawnState = w.spawns.map(s => ({
+      ...s,
+      spawned: 0,
+      nextSpawn: s.startDelaySec,
+      nextFire: s.fireIntervalSec,
+    }));
+    showToast(`第 ${idx + 1} 波 · ${w.name}`);
+    SFX.wave();
+  }
+
+  spawnEnemy(type, pattern, speed, fireInt, hp) {
+    const side = Math.floor(Math.random() * 4);
+    let x, y, vx, vy;
+    const m = 0.05;
+    if (side === 0) { x = Math.random() * (1 - 2 * m) + m; y = m; vx = 0; vy = 0.15; }
+    else if (side === 1) { x = 1 - m; y = Math.random() * 0.5 + 0.1; vx = -0.12; vy = 0.08; }
+    else if (side === 2) { x = Math.random() * (1 - 2 * m) + m; y = 0.55; vx = 0; vy = -0.08; }
+    else { x = m; y = Math.random() * 0.5 + 0.1; vx = 0.12; vy = 0.08; }
+    this.enemies.push({
+      type, x, y, vx, vy, hp, maxHp: hp,
+      pattern, bulletSpeed: speed, fireInterval: fireInt,
+      fireCd: fireInt * 0.5 + Math.random(),
+      angle: Math.random() * Math.PI * 2,
+      spin: (Math.random() - 0.5) * 1.5,
+    });
+  }
+
+  firePlayerBullet(px, py, aimX, aimY) {
+    const dx = aimX - px, dy = aimY - py;
+    const len = Math.hypot(dx, dy) || 1;
+    this.playerBullets.push({
+      x: px, y: py,
+      vx: (dx / len) * CFG.player.basicSpeedPxPerSec,
+      vy: (dy / len) * CFG.player.basicSpeedPxPerSec,
+      r: CFG.player.basicRadiusPx,
+      dmg: CFG.player.basicDamage,
+    });
+    SFX.shoot();
+  }
+
+  fireEnemyBullet(ex, ey, pattern, speed, targetX, targetY) {
+    const base = { x: ex, y: ey, r: 5, dmg: 12 };
+    if (pattern === 'straight') {
+      this.enemyBullets.push({ ...base, vx: 0, vy: speed });
+    } else if (pattern === 'aimed') {
+      const dx = targetX - ex, dy = targetY - ey;
+      const len = Math.hypot(dx, dy) || 1;
+      this.enemyBullets.push({ ...base, vx: (dx / len) * speed, vy: (dy / len) * speed });
+    } else if (pattern === 'fan') {
+      for (let i = -2; i <= 2; i++) {
+        const a = Math.atan2(targetY - ey, targetX - ex) + i * 0.28;
+        this.enemyBullets.push({ ...base, vx: Math.cos(a) * speed, vy: Math.sin(a) * speed });
+      }
+    } else if (pattern === 'ring') {
+      for (let i = 0; i < 8; i++) {
+        const a = (i / 8) * Math.PI * 2;
+        this.enemyBullets.push({ ...base, vx: Math.cos(a) * speed, vy: Math.sin(a) * speed });
+      }
+    }
+  }
+
+  update(dt, input) {
+    if (this.phase !== 'playing') return;
+    if (this.hitstop > 0) { this.hitstop -= dt * 1000; return; }
+
+    const w = canvas.width, h = canvas.height;
+    const px = this.player.x * w, py = this.player.y * h;
+
+    // 玩家移动
+    if (!input.holdPosition) {
+      const targetX = input.aimNormX;
+      const targetY = input.aimNormY;
+      const lerp = 1 - Math.exp(-CFG.player.moveLerpSpeed * dt);
+      this.player.x += (targetX - this.player.x) * lerp;
+      this.player.y += (targetY - this.player.y) * lerp;
+    }
+
+    // 基础攻击
+    this.basicCd = Math.max(0, this.basicCd - dt * 1000);
+    if (input.basicAttackIntent && this.basicCd <= 0) {
+      this.firePlayerBullet(px, py, input.aimNormX * w, input.aimNormY * h);
+      this.basicCd = CFG.player.basicCooldownMs;
+    }
+
+    // 大招
+    if (input.ultimateIntent && this.ultCharge >= CFG.player.ultMaxCharge) {
+      this.ultCharge = 0;
+      // 清屏冲击
+      for (const e of this.enemies) {
+        e.hp -= CFG.player.ultDamage;
+        this.score += 5;
+      }
+      if (CFG.player.ultClearBulletsForScore) {
+        this.score += this.enemyBullets.length * 2;
+        this.enemyBullets = [];
+      }
+      this.enemies = this.enemies.filter(e => e.hp > 0);
+      this.shake = CFG.feedback.screenShakeMs;
+      this.hitstop = CFG.feedback.hitstopMs;
+      SFX.ult();
+      for (let i = 0; i < 40; i++) {
+        this.particles.push({
+          x: px, y: py,
+          vx: (Math.random() - 0.5) * 800,
+          vy: (Math.random() - 0.5) * 800,
+          life: 0.6, color: '#00f0ff',
+        });
+      }
+    }
+
+    // 充能
+    this.ultCharge = Math.min(CFG.player.ultMaxCharge, this.ultCharge + CFG.player.chargePerSec * dt);
+    if (this.player.invuln > 0) this.player.invuln -= dt;
+    if (this.player.flash > 0) this.player.flash -= dt * 1000;
+    if (this.shake > 0) this.shake -= dt * 1000;
+
+    // 波次
+    const wave = WAVE_CONFIGS[this.waveIndex];
+    if (this.intermission > 0) {
+      this.intermission -= dt;
+      if (this.intermission <= 0) this.startWave(this.waveIndex + 1);
+    } else {
+      this.waveTime += dt;
+      // 刷怪
+      for (const s of this.spawnState) {
+        if (s.spawned < s.count && this.waveTime >= s.nextSpawn) {
+          this.spawnEnemy(s.enemyType, s.bulletPattern, s.bulletSpeedPxPerSec, s.fireIntervalSec, s.enemyHp);
+          s.spawned++;
+          s.nextSpawn += s.spawnIntervalSec;
+        }
+      }
+      if (this.waveTime >= wave.durationSec && this.enemies.length === 0) {
+        this.intermission = wave.intermissionSec;
+      }
+    }
+
+    // 敌人更新
+    for (const e of this.enemies) {
+      e.x += e.vx * dt;
+      e.y += e.vy * dt;
+      e.angle += e.spin * dt;
+      if (e.x < 0.05 || e.x > 0.95) e.vx *= -1;
+      if (e.y < 0.05 || e.y > 0.7) e.vy *= -1;
+      e.fireCd -= dt;
+      if (e.fireCd <= 0) {
+        this.fireEnemyBullet(e.x * w, e.y * h, e.pattern, e.bulletSpeed, px, py);
+        e.fireCd = e.fireInterval;
+      }
+    }
+
+    // 子弹更新
+    for (const b of this.playerBullets) {
+      b.x += b.vx * dt;
+      b.y += b.vy * dt;
+    }
+    for (const b of this.enemyBullets) {
+      b.x += b.vx * dt;
+      b.y += b.vy * dt;
+    }
+
+    // 碰撞
+    // 玩家子弹 vs 敌人
+    for (let i = this.playerBullets.length - 1; i >= 0; i--) {
+      const b = this.playerBullets[i];
+      if (b.x < -20 || b.x > w + 20 || b.y < -20 || b.y > h + 20) {
+        this.playerBullets.splice(i, 1);
+        continue;
+      }
+      for (let j = this.enemies.length - 1; j >= 0; j--) {
+        const e = this.enemies[j];
+        const ex = e.x * w, ey = e.y * h;
+        if (Math.hypot(b.x - ex, b.y - ey) < 22) {
+          e.hp -= b.dmg;
+          this.ultCharge = Math.min(CFG.player.ultMaxCharge, this.ultCharge + CFG.player.chargePerHit);
+          this.playerBullets.splice(i, 1);
+          SFX.hit();
+          this.particles.push({ x: b.x, y: b.y, vx: 0, vy: 0, life: 0.3, color: '#ff3ec8' });
+          if (e.hp <= 0) {
+            this.enemies.splice(j, 1);
+            this.kills++;
+            this.score += 20;
+            this.ultCharge = Math.min(CFG.player.ultMaxCharge, this.ultCharge + CFG.player.chargePerKill);
+            SFX.kill();
+            for (let k = 0; k < 8; k++) {
+              this.particles.push({
+                x: ex, y: ey,
+                vx: (Math.random() - 0.5) * 300,
+                vy: (Math.random() - 0.5) * 300,
+                life: 0.5, color: e.type === 'spinner' ? '#a855f7' : '#00f0ff',
+              });
+            }
+          }
+          break;
+        }
+      }
+    }
+
+    // 敌人子弹 vs 玩家
+    if (this.player.invuln <= 0) {
+      for (let i = this.enemyBullets.length - 1; i >= 0; i--) {
+        const b = this.enemyBullets[i];
+        if (Math.hypot(b.x - px, b.y - py) < CFG.player.hitRadiusPx + b.r) {
+          this.hp -= b.dmg;
+          this.player.invuln = CFG.player.invulnDurationSec;
+          this.player.flash = CFG.feedback.hitFlashMs;
+          this.shake = CFG.feedback.screenShakeMs;
+          this.hitstop = CFG.feedback.hitstopMs;
+          this.enemyBullets.splice(i, 1);
+          SFX.hurt();
+          if (this.hp <= 0) {
+            this.hp = 0;
+            this.phase = 'gameover';
+            document.getElementById('finalScore').textContent = `最终分数 ${this.score} · 击杀 ${this.kills}`;
+            gameOverScreen.style.display = 'flex';
+          }
+          break;
+        }
+      }
+    }
+
+    // 清理越界子弹
+    this.enemyBullets = this.enemyBullets.filter(b => b.x > -30 && b.x < w + 30 && b.y > -30 && b.y < h + 30);
+
+    // 粒子
+    for (const p of this.particles) {
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.life -= dt;
+    }
+    this.particles = this.particles.filter(p => p.life > 0);
+  }
+
+  render(input) {
+    const w = canvas.width, h = canvas.height;
+    ctx.save();
+    if (this.shake > 0) {
+      const s = (this.shake / CFG.feedback.screenShakeMs) * CFG.feedback.screenShakeIntensityPx;
+      ctx.translate((Math.random() - 0.5) * s * 2, (Math.random() - 0.5) * s * 2);
+    }
+    ctx.clearRect(0, 0, w, h);
+
+    // 背景网格
+    ctx.strokeStyle = 'rgba(0,240,255,0.08)';
+    ctx.lineWidth = 1;
+    for (let i = 0; i < 20; i++) {
+      ctx.beginPath(); ctx.moveTo(i * w / 20, 0); ctx.lineTo(i * w / 20, h); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(0, i * h / 20); ctx.lineTo(w, i * h / 20); ctx.stroke();
+    }
+
+    // 敌人
+    for (const e of this.enemies) {
+      const ex = e.x * w, ey = e.y * h;
+      ctx.save();
+      ctx.translate(ex, ey);
+      ctx.rotate(e.angle);
+      if (e.type === 'floater') {
+        ctx.fillStyle = '#00f0ff';
+        ctx.shadowColor = '#00f0ff';
+        ctx.shadowBlur = 12;
+        ctx.beginPath();
+        ctx.arc(0, 0, 14, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.fillStyle = '#a855f7';
+        ctx.shadowColor = '#a855f7';
+        ctx.shadowBlur = 14;
+        ctx.beginPath();
+        for (let i = 0; i < 5; i++) {
+          const a = (i / 5) * Math.PI * 2;
+          ctx.lineTo(Math.cos(a) * 18, Math.sin(a) * 18);
+        }
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.restore();
+      // HP bar
+      ctx.fillStyle = '#333';
+      ctx.fillRect(ex - 16, ey - 22, 32, 4);
+      ctx.fillStyle = '#39ff14';
+      ctx.fillRect(ex - 16, ey - 22, 32 * (e.hp / e.maxHp), 4);
+    }
+
+    // 子弹
+    ctx.shadowBlur = 8;
+    for (const b of this.playerBullets) {
+      ctx.fillStyle = '#00f0ff';
+      ctx.shadowColor = '#00f0ff';
+      ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2); ctx.fill();
+    }
+    for (const b of this.enemyBullets) {
+      ctx.fillStyle = '#ff3ec8';
+      ctx.shadowColor = '#ff3ec8';
+      ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.shadowBlur = 0;
+
+    // 粒子
+    for (const p of this.particles) {
+      ctx.globalAlpha = p.life * 2;
+      ctx.fillStyle = p.color;
+      ctx.beginPath(); ctx.arc(p.x, p.y, 3, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+
+    // 玩家
+    const px = this.player.x * w, py = this.player.y * h;
+    const flash = this.player.flash > 0;
+    ctx.save();
+    ctx.translate(px, py);
+    ctx.fillStyle = flash ? '#fff' : '#00f0ff';
+    ctx.shadowColor = flash ? '#fff' : '#00f0ff';
+    ctx.shadowBlur = 18;
+    ctx.beginPath();
+    ctx.arc(0, 0, CFG.player.hitRadiusPx + 4, 0, Math.PI * 2);
+    ctx.fill();
+    // 光环
+    ctx.strokeStyle = input.gesturePose === 'fist' ? '#ff3ec8' : (input.gesturePose === 'pinch' ? '#00f0ff' : 'rgba(255,255,255,0.4)');
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(0, 0, 22, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+
+    ctx.restore();
+
+    // HUD 更新
+    document.getElementById('hpText').textContent = `${Math.ceil(this.hp)}/${CFG.player.maxHp}`;
+    document.getElementById('hpBar').style.width = `${(this.hp / CFG.player.maxHp) * 100}%`;
+    document.getElementById('ultText').textContent = `${Math.floor(this.ultCharge)}/${CFG.player.ultMaxCharge}`;
+    document.getElementById('ultBar').style.width = `${(this.ultCharge / CFG.player.ultMaxCharge) * 100}%`;
+    document.getElementById('ultReady').style.display = this.ultCharge >= CFG.player.ultMaxCharge ? 'inline' : 'none';
+    const wave = WAVE_CONFIGS[this.waveIndex] || WAVE_CONFIGS[0];
+    document.getElementById('waveText').textContent = `波次 ${this.waveIndex + 1}/${WAVE_CONFIGS.length} · ${wave.name}`;
+    const remain = Math.max(0, wave.durationSec - this.waveTime);
+    document.getElementById('timeText').textContent = this.intermission > 0 ? `间歇 ${this.intermission.toFixed(1)}s` : `剩余 ${remain.toFixed(1)}s`;
+    document.getElementById('scoreText').textContent = `分数 ${this.score} · 击杀 ${this.kills}`;
+    const src = input.source === 'gesture' ? '手势' : (input.source === 'keyboard' ? '键盘' : '鼠标');
+    document.getElementById('sourceText').textContent = `输入: ${src}${input.isTrackingGrace ? ' (保位)' : ''}`;
+    document.getElementById('sourceText').className = input.isTrackingGrace ? 'status-grace' : 'status-ok';
+  }
+
+  updateDebug(input, gestureRes, dt) {
+    this.debug = {
+      fps: this.fps,
+      dtMs: +(dt * 1000).toFixed(1),
+      modeOverride: this.input.modeOverride,
+      activeSource: input.source,
+      isHandTracked: input.isHandTracked,
+      isTrackingGrace: input.isTrackingGrace,
+      holdPosition: input.holdPosition,
+      gesturePose: input.gesturePose,
+      pinchRatio: gestureRes.pinchRatio != null ? +gestureRes.pinchRatio.toFixed(3) : null,
+      fistCurlRatio: gestureRes.fistCurlRatio != null ? +gestureRes.fistCurlRatio.toFixed(3) : null,
+      fistHoldMs: Math.floor(gestureRes.fistHoldMs || 0),
+      basicCooldownRemainingMs: Math.ceil(this.basicCd),
+      lostFrameElapsedMs: this.gesture.isLost ? Math.floor(performance.now() - this.gesture.lostStartMs) : 0,
+      aimNormX: +input.aimNormX.toFixed(3),
+      aimNormY: +input.aimNormY.toFixed(3),
+      enemyCount: this.enemies.length,
+      enemyBulletCount: this.enemyBullets.length,
+      playerBulletCount: this.playerBullets.length,
+    };
+    if (debugPanel.classList.contains('open')) {
+      debugContent.innerHTML = Object.entries(this.debug).map(([k, v]) =>
+        `<div>${k}: <b>${v}</b></div>`
+      ).join('');
+    }
+  }
+
+  async loop(now) {
+    const dtRaw = (now - this.lastFrame) / 1000;
+    const dt = Math.min(dtRaw, CFG.maxDeltaSec);
+    this.lastFrame = now;
+
+    this.frameCount++;
+    this.fpsTimer += dt;
+    if (this.fpsTimer >= 0.5) {
+      this.fps = Math.round(this.frameCount / this.fpsTimer);
+      this.frameCount = 0;
+      this.fpsTimer = 0;
+    }
+
+    // 手势推理（约 33ms 节流）
+    let gestureRes = { isTracked: false, isTrackingGrace: false, holdPosition: false, aimX: 0.5, aimY: 0.5, pinchRatio: null, fistCurlRatio: null, fistHoldMs: 0, gesturePose: 'none', basic: false, ultimate: false };
+    if (this.handLandmarker && video.readyState >= 2 && now - (this.lastDetect || 0) > 33) {
+      this.lastDetect = now;
+      if (video.currentTime !== this.lastVideoTime) {
+        this.lastVideoTime = video.currentTime;
+        const result = this.handLandmarker.detectForVideo(video, now);
+        gestureRes = this.gesture.update(result.landmarks, now, video.videoWidth, video.videoHeight);
+      } else {
+        gestureRes = this.gesture.update(null, now, 640, 480);
+      }
+    } else if (this.handLandmarker) {
+      gestureRes = this.gesture.update(null, now, 640, 480);
+    }
+
+    const input = this.input.getFrame(gestureRes, now);
+    this.update(dt, input);
+    this.render(input);
+    this.updateDebug(input, gestureRes, dt);
+
+    requestAnimationFrame(t => this.loop(t));
+  }
+
+  resize() {
+    canvas.width = window.innerWidth;
+    canvas.height = window.innerHeight;
+  }
+}
+
+// ============ Boot ============
+const game = new Game();
+game.resize();
+window.addEventListener('resize', () => game.resize());
+
+startBtn.onclick = () => { game.start(); game.initVision(); };
+restartBtn.onclick = () => game.start();
+
+debugToggle.onclick = () => debugPanel.classList.toggle('open');
+modeOverrideSel.onchange = () => { game.input.modeOverride = modeOverrideSel.value; };
+
+game.loop(performance.now());
+</script>
+</body>
+</html>

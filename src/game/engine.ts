@@ -1,0 +1,565 @@
+/**
+ * 游戏引擎（v2）：
+ * - requestAnimationFrame 主循环（dt 钳制到 maxDeltaSec）
+ * - 完整实现 GameEngineBridge（含 HudSnapshotV2、skipTutorial、replayTutorial、selectUpgrade、setMuted/getMuted、subscribe）
+ * - 快捷键：ESC（教学中跳过教学，战斗中暂停）、P（暂停）、M（静音）、1/2/3（肉鸽选卡）
+ */
+import { SoundEngine } from '../audio/soundEngine';
+import { DEFAULT_GAME_CONFIG_V2, WAVE_CONFIGS } from '../config/gameConfig';
+import type {
+  DebugSnapshot,
+  GameConfigPatch,
+  GameConfigV2,
+  GameEngineBridge,
+  GesturePose,
+  HudSnapshot,
+  HudSnapshotV2,
+  InputFrame,
+  InputModeOverride,
+  InputSource,
+} from '../types/game';
+import { CameraError, describeCameraError, startCamera, type CameraSession } from '../vision/camera';
+import { GestureFilter, type GestureState } from '../vision/gestureFilter';
+import { HandTracker } from '../vision/handTracker';
+import { EMPTY_GESTURE, InputAdapter } from '../vision/inputAdapter';
+import { castUltimate, resolveCombat } from './combat';
+import { renderWorld } from './renderer';
+import {
+  applyUpgradeSelection,
+  completeTutorial,
+  createWorld,
+  displayWaveIndex,
+  getBossSnapshot,
+  getComboMultiplier,
+  resetRun,
+  resizeWorld,
+  updateWorld,
+  waveRemainingSec,
+  type World,
+  type WorldEvent,
+} from './world';
+
+export interface GameEngineBridgeOptions {
+  config?: Partial<GameConfigV2>;
+}
+
+function cloneConfigV2(cfg?: Partial<GameConfigV2>): GameConfigV2 {
+  const base = DEFAULT_GAME_CONFIG_V2;
+  return {
+    ...base,
+    ...cfg,
+    gesture: { ...base.gesture, ...(cfg?.gesture ?? {}) },
+    player: { ...base.player, ...(cfg?.player ?? {}) },
+    feedback: { ...base.feedback, ...(cfg?.feedback ?? {}) },
+    hitstopMs: { ...base.hitstopMs, ...(cfg?.hitstopMs ?? {}) },
+  };
+}
+
+function applyPatch(cfg: GameConfigV2, patch: GameConfigPatch): void {
+  if (patch.maxDeltaSec !== undefined) cfg.maxDeltaSec = patch.maxDeltaSec;
+  if (patch.arenaMarginRatio !== undefined) cfg.arenaMarginRatio = patch.arenaMarginRatio;
+  if (patch.gesture) Object.assign(cfg.gesture, patch.gesture);
+  if (patch.player) Object.assign(cfg.player, patch.player);
+  if (patch.feedback) Object.assign(cfg.feedback, patch.feedback);
+}
+
+function mapActiveGesture(pose: GesturePose, input: InputFrame | null): 'none' | 'palm' | 'pinch' | 'fist' {
+  if (input && input.source !== 'gesture') {
+    if (input.ultimateIntent) return 'fist';
+    if (input.basicAttackIntent) return 'pinch';
+    return 'palm';
+  }
+  if (pose === 'open_palm') return 'palm';
+  if (pose === 'pinch') return 'pinch';
+  if (pose === 'fist') return 'fist';
+  return 'none';
+}
+
+class GestureMageEngine implements GameEngineBridge {
+  private cfg: GameConfigV2;
+  private canvas: HTMLCanvasElement | null = null;
+  private ctx: CanvasRenderingContext2D | null = null;
+  private video: HTMLVideoElement | null = null;
+  private dpr = 1;
+  private world: World;
+  private rafId = 0;
+  private lastFrameMs = 0;
+  private running = false;
+
+  private readonly input = new InputAdapter();
+  private readonly filter: GestureFilter;
+  private readonly tracker = new HandTracker();
+  private readonly sound = new SoundEngine();
+  private camera: CameraSession | null = null;
+  private cameraReady = false;
+  private cameraError: string | null = null;
+  private visionReady = false;
+  private cameraStarting: Promise<void> | null = null;
+
+  private startMode: 'gesture' | 'mouse' = 'mouse';
+  private preferredSource: InputSource = 'mouse';
+  private gesture: GestureState = { ...EMPTY_GESTURE };
+  private lastInput: InputFrame | null = null;
+
+  private fps = 60;
+  private fpsFrames = 0;
+  private fpsAccum = 0;
+  private lastDtMs = 16.67;
+
+  private readonly subscribers = new Set<(hud: HudSnapshot | HudSnapshotV2) => void>();
+  private lastNotifyMs = 0;
+
+  constructor(options: GameEngineBridgeOptions = {}) {
+    this.cfg = cloneConfigV2(options.config);
+    this.filter = new GestureFilter(this.cfg);
+    const w = typeof window !== 'undefined' ? window.innerWidth : 1280;
+    const h = typeof window !== 'undefined' ? window.innerHeight : 720;
+    this.world = createWorld(Math.max(320, w), Math.max(240, h), this.cfg);
+  }
+
+  private notifySubscribers(force = false): void {
+    if (this.subscribers.size === 0) return;
+    const now = performance.now();
+    if (!force && now - this.lastNotifyMs < 33) return;
+    this.lastNotifyMs = now;
+    const snap = this.getHudSnapshotV2();
+    for (const cb of this.subscribers) {
+      try {
+        cb(snap);
+      } catch {
+        // isolate subscriber errors
+      }
+    }
+  }
+
+  // ---------- 尺寸与事件 ----------
+  private resize = (): void => {
+    if (!this.canvas) return;
+    const rect = this.canvas.getBoundingClientRect();
+    const cssW = Math.max(1, Math.floor(rect.width || window.innerWidth));
+    const cssH = Math.max(1, Math.floor(rect.height || window.innerHeight));
+    this.dpr = Math.min(window.devicePixelRatio || 1, 2);
+    this.canvas.width = Math.floor(cssW * this.dpr);
+    this.canvas.height = Math.floor(cssH * this.dpr);
+    resizeWorld(this.world, cssW, cssH);
+  };
+
+  private onVisibility = (): void => {
+    if (document.hidden && this.world.phase === 'playing') {
+      this.world.phase = 'paused';
+      this.notifySubscribers(true);
+    }
+  };
+
+  private onKeyToggle = (e: KeyboardEvent): void => {
+    const target = e.target as HTMLElement | null;
+    if (target && (target.tagName === 'INPUT' || target.tagName === 'SELECT' || target.tagName === 'TEXTAREA')) return;
+    const key = e.key.toLowerCase();
+
+    // 肉鸽选卡界面：按 1 / 2 / 3 快速选择对应强化卡
+    if (this.world.phase === 'playing' && this.world.upgradeModal.open) {
+      if (key === '1' || key === '2' || key === '3') {
+        const opt = this.world.upgradeModal.options[Number(key) - 1];
+        if (opt) this.selectUpgrade(opt.id);
+        return;
+      }
+    }
+
+    // 教学中按 ESC 直接跳过教学
+    if (key === 'escape' && this.world.phase === 'playing' && this.world.tutorial.active) {
+      e.preventDefault();
+      this.skipTutorial();
+      return;
+    }
+
+    if ((key === 'p' || key === 'escape') && (this.world.phase === 'playing' || this.world.phase === 'paused')) {
+      this.togglePause();
+    } else if (key === 'm') {
+      this.sound.toggleMute();
+      this.notifySubscribers(true);
+    }
+  };
+
+  // ---------- GameEngineBridge ----------
+  mount(canvas: HTMLCanvasElement, video: HTMLVideoElement): void {
+    this.canvas = canvas;
+    this.video = video;
+    this.ctx = canvas.getContext('2d');
+    video.muted = true;
+    video.playsInline = true;
+    this.input.attach(canvas);
+    this.resize();
+    window.addEventListener('resize', this.resize);
+    document.addEventListener('visibilitychange', this.onVisibility);
+    window.addEventListener('keydown', this.onKeyToggle);
+    if (!this.running) {
+      this.running = true;
+      this.lastFrameMs = performance.now();
+      this.rafId = requestAnimationFrame(this.loop);
+    }
+  }
+
+  unmount(): void {
+    this.running = false;
+    cancelAnimationFrame(this.rafId);
+    window.removeEventListener('resize', this.resize);
+    document.removeEventListener('visibilitychange', this.onVisibility);
+    window.removeEventListener('keydown', this.onKeyToggle);
+    this.input.detach();
+    this.canvas = null;
+    this.ctx = null;
+  }
+
+  dispose(): void {
+    this.unmount();
+    this.camera?.stop();
+    this.camera = null;
+    this.cameraReady = false;
+    this.tracker.close();
+    this.sound.dispose();
+  }
+
+  private async ensureVision(): Promise<boolean> {
+    if (!this.video) return false;
+    if (this.cameraStarting) {
+      await this.cameraStarting;
+      return this.cameraReady && this.visionReady;
+    }
+    this.cameraStarting = (async () => {
+      try {
+        if (!this.camera) {
+          this.camera = await startCamera(this.video as HTMLVideoElement);
+        }
+        this.cameraReady = true;
+        this.cameraError = null;
+      } catch (err) {
+        this.cameraReady = false;
+        this.cameraError = err instanceof CameraError ? err.message : describeCameraError(err);
+        return;
+      }
+      try {
+        if (!this.tracker.ready) await this.tracker.init();
+        this.visionReady = true;
+      } catch (err) {
+        this.visionReady = false;
+        this.cameraError = `手势识别模型加载失败：${err instanceof Error ? err.message : String(err)}`;
+      }
+    })();
+    try {
+      await this.cameraStarting;
+    } finally {
+      this.cameraStarting = null;
+    }
+    return this.cameraReady && this.visionReady;
+  }
+
+  async startGesture(opts?: { replayTutorial?: boolean }): Promise<void> {
+    this.sound.unlock();
+    const ok = await this.ensureVision();
+    this.startMode = ok ? 'gesture' : 'mouse';
+    this.preferredSource = ok ? 'gesture' : 'mouse';
+    this.input.gestureEnabled = ok;
+    if (!ok && !this.cameraError) this.cameraError = '摄像头不可用';
+    this.beginRun(opts);
+  }
+
+  startMouse(opts?: { replayTutorial?: boolean }): void {
+    this.sound.unlock();
+    this.startMode = 'mouse';
+    this.preferredSource = 'mouse';
+    this.input.gestureEnabled = this.cameraReady && this.visionReady;
+    this.beginRun(opts);
+  }
+
+  private beginRun(opts?: { replayTutorial?: boolean }): void {
+    this.filter.reset();
+    this.gesture = { ...EMPTY_GESTURE };
+    resetRun(this.world, this.cfg, opts);
+    this.input.syncPointerTo(this.world.player.x / this.world.width, this.world.player.y / this.world.height);
+    this.lastFrameMs = performance.now();
+    this.notifySubscribers(true);
+  }
+
+  togglePause(): void {
+    if (this.world.phase === 'playing') this.world.phase = 'paused';
+    else if (this.world.phase === 'paused') {
+      this.world.phase = 'playing';
+      this.lastFrameMs = performance.now();
+    }
+    this.notifySubscribers(true);
+  }
+
+  restart(): void {
+    this.sound.unlock();
+    this.preferredSource = this.startMode;
+    this.beginRun({ replayTutorial: false });
+  }
+
+  skipTutorial(): void {
+    if (!this.world.tutorial.active) return;
+    completeTutorial(this.world, this.cfg, true);
+    this.notifySubscribers(true);
+  }
+
+  replayTutorial(): void {
+    this.sound.unlock();
+    this.preferredSource = this.startMode;
+    this.beginRun({ replayTutorial: true });
+  }
+
+  selectUpgrade(upgradeId: string): void {
+    if (applyUpgradeSelection(this.world, upgradeId)) {
+      this.flushEvents();
+      this.notifySubscribers(true);
+    }
+  }
+
+  setMuted(muted: boolean): void {
+    this.sound.setMuted(muted);
+    this.notifySubscribers(true);
+  }
+
+  getMuted(): boolean {
+    return this.sound.getMuted();
+  }
+
+  subscribe(listener: (hud: HudSnapshot | HudSnapshotV2) => void): () => void {
+    this.subscribers.add(listener);
+    listener(this.getHudSnapshotV2());
+    return () => {
+      this.subscribers.delete(listener);
+    };
+  }
+
+  setModeOverride(mode: InputModeOverride): void {
+    this.input.modeOverride = mode;
+    if (mode === 'gesture' && !(this.cameraReady && this.visionReady)) {
+      void this.ensureVision().then((ok) => {
+        this.input.gestureEnabled = ok;
+      });
+    }
+  }
+
+  forceUltimate(): void {
+    castUltimate(this.world, this.cfg, true);
+    this.flushEvents();
+    this.notifySubscribers(true);
+  }
+
+  patchConfig(patch: GameConfigPatch): void {
+    applyPatch(this.cfg, patch);
+    this.filter.setConfig(this.cfg);
+  }
+
+  getHudSnapshot(): HudSnapshot {
+    return this.getHudSnapshotV2();
+  }
+
+  getHudSnapshotV2(): HudSnapshotV2 {
+    const w = this.world;
+    const activeSource = this.lastInput?.source ?? this.preferredSource;
+    const isGesture = activeSource === 'gesture';
+    let gestureConfidence = 1;
+    if (isGesture) {
+      if (this.gesture.isHandTracked) {
+        gestureConfidence = 1;
+      } else if (this.gesture.isTrackingGrace) {
+        gestureConfidence = Math.max(
+          0,
+          1 - this.gesture.lostFrameElapsedMs / Math.max(1, this.cfg.gesture.trackingGraceMs),
+        );
+      } else {
+        gestureConfidence = 0;
+      }
+    }
+
+    const ultRatio = Math.max(0, Math.min(1, w.ultCharge / Math.max(1, this.cfg.player.ultMaxCharge)));
+
+    return {
+      // v1 字段
+      phase: w.phase,
+      hp: Math.max(0, w.hp),
+      maxHp: this.cfg.player.maxHp,
+      ultCharge: w.ultCharge,
+      ultMaxCharge: this.cfg.player.ultMaxCharge,
+      ultReady: w.ultCharge >= this.cfg.player.ultMaxCharge,
+      waveIndex: displayWaveIndex(w),
+      totalWaves: WAVE_CONFIGS.length,
+      waveRemainingSec: waveRemainingSec(w),
+      score: Math.floor(w.score),
+      kills: w.kills,
+      activeSource,
+      isTrackingGrace: this.lastInput?.isTrackingGrace ?? false,
+      cameraReady: this.cameraReady && this.visionReady,
+      cameraError: this.cameraError,
+      // v2 字段
+      inputMode: isGesture ? 'gesture' : 'mouse_keyboard',
+      activeGesture: mapActiveGesture(this.gesture.gesturePose, this.lastInput),
+      gestureConfidence,
+      tutorial: {
+        active: w.tutorial.active,
+        step: w.tutorial.step,
+        progress: w.tutorial.progress,
+      },
+      combo: w.combo,
+      maxCombo: w.maxCombo,
+      comboMultiplier: getComboMultiplier(w.combo),
+      comboDecayRatio:
+        w.combo > 0 ? Math.max(0, Math.min(1, w.comboTimerMs / Math.max(1, this.cfg.comboDecayMs))) : 0,
+      grazeCount: w.grazeCount,
+      shield: w.shield,
+      maxShield: w.maxShield,
+      fistCooldownRatio: 1 - ultRatio,
+      boss: getBossSnapshot(w),
+      upgradeModal: {
+        open: w.upgradeModal.open,
+        options: w.upgradeModal.options,
+        hoverIndex: w.upgradeModal.hoverIndex,
+        hoverProgress: w.upgradeModal.hoverProgress,
+      },
+      ownedUpgrades: w.ownedUpgrades,
+    };
+  }
+
+  getDebugSnapshot(): DebugSnapshot {
+    const w = this.world;
+    const input = this.lastInput;
+    return {
+      fps: this.fps,
+      dtMs: this.lastDtMs,
+      modeOverride: this.input.modeOverride,
+      activeSource: input?.source ?? this.preferredSource,
+      isHandTracked: this.gesture.isHandTracked,
+      isTrackingGrace: this.gesture.isTrackingGrace,
+      holdPosition: input?.holdPosition ?? false,
+      gesturePose: this.gesture.gesturePose,
+      pinchRatio: this.gesture.pinchRatio,
+      fistCurlRatio: this.gesture.fistCurlRatio,
+      fistHoldMs: this.gesture.fistHoldMs,
+      basicCooldownRemainingMs: w.basicCooldownMs,
+      lostFrameElapsedMs: this.gesture.lostFrameElapsedMs,
+      aimNormX: input?.aimNormX ?? 0.5,
+      aimNormY: input?.aimNormY ?? 0.5,
+      enemyCount: w.enemies.length,
+      enemyBulletCount: w.enemyBullets.length,
+      playerBulletCount: w.playerBullets.length,
+    };
+  }
+
+  // ---------- 主循环 ----------
+  private flushEvents(): void {
+    const events: WorldEvent[] = this.world.events;
+    if (events.length === 0) return;
+    this.world.events = [];
+    for (const ev of events) {
+      switch (ev.type) {
+        case 'shoot':
+          this.sound.shoot(ev.overdrive);
+          break;
+        case 'hit':
+          this.sound.hit();
+          break;
+        case 'kill':
+          this.sound.kill(ev.combo);
+          break;
+        case 'graze':
+          this.sound.graze(ev.combo);
+          break;
+        case 'pickup':
+          this.sound.pickup(ev.kind);
+          break;
+        case 'shieldBreak':
+          this.sound.shieldBreak();
+          break;
+        case 'tutorialStep':
+          this.sound.tutorialStep();
+          break;
+        case 'upgrade':
+          this.sound.upgrade();
+          break;
+        case 'bossPhase':
+          this.sound.bossPhase();
+          break;
+        case 'dashWarn':
+          this.sound.dashWarn();
+          break;
+        case 'hurt':
+          this.sound.hurt();
+          break;
+        case 'ult':
+          this.sound.ult();
+          break;
+        case 'wave':
+          this.sound.wave();
+          break;
+        case 'gameover':
+          this.sound.gameover();
+          break;
+        default:
+          break;
+      }
+    }
+  }
+
+  private loop = (now: number): void => {
+    if (!this.running) return;
+    const rawDt = Math.max(0, (now - this.lastFrameMs) / 1000);
+    this.lastFrameMs = now;
+    const dt = Math.min(rawDt, this.cfg.maxDeltaSec);
+    this.lastDtMs = rawDt * 1000;
+
+    this.fpsFrames += 1;
+    this.fpsAccum += rawDt;
+    if (this.fpsAccum >= 0.5) {
+      this.fps = this.fpsFrames / this.fpsAccum;
+      this.fpsFrames = 0;
+      this.fpsAccum = 0;
+    }
+
+    // 手势推理
+    if (this.video && this.tracker.ready && this.cameraReady) {
+      const res = this.tracker.detect(this.video, now);
+      if (res.fresh || !res.detected) {
+        this.gesture = this.filter.update(res.detected ? res.landmarks : null, now);
+      } else {
+        this.gesture = this.filter.update(res.landmarks, now);
+      }
+    } else if (this.input.gestureEnabled) {
+      this.gesture = this.filter.update(null, now);
+    }
+
+    const input = this.input.getFrame(this.gesture, now, dt);
+    this.lastInput = input;
+
+    if (this.world.phase === 'playing') {
+      updateWorld(this.world, this.cfg, input, dt);
+      resolveCombat(this.world, this.cfg, input);
+    } else {
+      updateWorld(this.world, this.cfg, input, dt);
+    }
+    this.flushEvents();
+    this.notifySubscribers(false);
+
+    if (this.ctx && this.canvas) {
+      renderWorld(
+        this.ctx,
+        this.world,
+        this.cfg,
+        {
+          input,
+          fistHoldMs: this.gesture.fistHoldMs,
+          fistHoldTargetMs: this.cfg.gesture.fistHoldDurationMs,
+          ultReady: this.world.ultCharge >= this.cfg.player.ultMaxCharge,
+        },
+        this.dpr,
+      );
+    }
+
+    this.rafId = requestAnimationFrame(this.loop);
+  };
+}
+
+/** 创建核心引擎桥接实例，供 App 注入或默认使用。 */
+export function createGameEngineBridge(options: GameEngineBridgeOptions = {}): GameEngineBridge {
+  return new GestureMageEngine(options);
+}
