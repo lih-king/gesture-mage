@@ -194,16 +194,23 @@ export interface TutorialStepCopy {
   };
 }
 
-/** 前置 3 步交互教学：手势版与键鼠版引导文案。 */
+/** v3 手势选卡角标：1 / 2 / 3 根手指对应三张强化卡。 */
+export const UPGRADE_FINGER_BADGES: Array<{ num: 1 | 2 | 3; emoji: string; label: string }> = [
+  { num: 1, emoji: '☝️', label: '比 1' },
+  { num: 2, emoji: '✌️', label: '比 2' },
+  { num: 3, emoji: '🤟/👌', label: '比 3' },
+];
+
+/** 前置交互教学：手势版（v3 2 步核心教学）与键鼠版（原有 3 步不变）引导文案。 */
 export const TUTORIAL_STEPS_COPY: Record<'move' | 'cast' | 'clear', TutorialStepCopy> = {
   move: {
     step: 'move',
-    title: '第一步 · 张掌走位',
+    title: '第一步 · 枪形走位自动连发',
     gesture: {
-      icon: '✋',
-      action: '张开手掌并移动',
-      desc: '手掌在镜头前平移，引导法师穿梭弹幕',
-      hint: '保持手掌稳定在取景框内',
+      icon: '🔫',
+      action: '右手枪形 / 伸食指移动',
+      desc: '手肘撑桌轻松移动，自动连发奥术弹击碎 2 个水晶',
+      hint: '中心 45% 舒适区映射全屏，小幅动手腕即可',
     },
     mouse_keyboard: {
       icon: '🖱',
@@ -214,12 +221,12 @@ export const TUTORIAL_STEPS_COPY: Record<'move' | 'cast' | 'clear', TutorialStep
   },
   cast: {
     step: 'cast',
-    title: '第二步 · 捏合施法',
+    title: '第二步 · 枪形走位自动连发',
     gesture: {
-      icon: '🤏',
-      action: '拇指与食指捏合',
-      desc: '捏合持续发射奥术法球，击破来袭敌人',
-      hint: '捏合越稳定，法球连射越流畅',
+      icon: '🔫',
+      action: '右手枪形 / 伸食指移动',
+      desc: '手肘撑桌轻松移动，自动连发奥术弹击碎 2 个水晶',
+      hint: '中心 45% 舒适区映射全屏，小幅动手腕即可',
     },
     mouse_keyboard: {
       icon: '⚡',
@@ -230,12 +237,12 @@ export const TUTORIAL_STEPS_COPY: Record<'move' | 'cast' | 'clear', TutorialStep
   },
   clear: {
     step: 'clear',
-    title: '第三步 · 握拳清屏',
+    title: '第二步 · 握拳蓄力 → 张掌清屏',
     gesture: {
-      icon: '✊',
-      action: '握拳蓄力释放',
-      desc: '大招就绪后握拳蓄力，震碎全场弹幕',
-      hint: '蓄力约 0.15 秒后触发清屏冲击波',
+      icon: '✊→🖐️',
+      action: '先握拳蓄力，再张开五指',
+      desc: '满能后握拳聚能 0.25 秒，张掌瞬间释放清屏冲击波',
+      hint: '蓄力变金即可张掌，松开比枪形可取消蓄力',
     },
     mouse_keyboard: {
       icon: '💥',

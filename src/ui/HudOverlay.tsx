@@ -1,17 +1,24 @@
 import * as React from 'react';
-import { TUTORIAL_STEPS_COPY, UPGRADE_CARDS, WAVE_CONFIGS } from '../config/gameConfig';
+import {
+  TUTORIAL_STEPS_COPY,
+  UPGRADE_CARDS,
+  UPGRADE_FINGER_BADGES,
+  WAVE_CONFIGS,
+} from '../config/gameConfig';
 import type {
+  ActiveGesture,
   DebugSnapshot,
   GesturePose,
   HudSnapshot,
   HudSnapshotV2,
+  HudSnapshotV3,
   TutorialStep,
   UpgradeCardOption,
   UpgradeRarity,
 } from '../types/game';
 
 export interface HudOverlayProps {
-  hud: HudSnapshot | HudSnapshotV2;
+  hud: HudSnapshot | HudSnapshotV2 | HudSnapshotV3;
   onStartGesture: (opts?: { replayTutorial?: boolean }) => void;
   onStartMouse: (opts?: { replayTutorial?: boolean }) => void;
   onTogglePause: () => void;
@@ -42,6 +49,7 @@ const C = {
   text: '#EAF6FF',
   dim: '#8FA4C8',
   glass: 'rgba(13, 19, 38, 0.72)',
+  hudGlass: 'rgba(7, 11, 25, 0.56)',
 } as const;
 
 const RARITY_STYLE: Record<UpgradeRarity, { border: string; glow: string; color: string; label: string }> = {
@@ -65,17 +73,21 @@ const RARITY_STYLE: Record<UpgradeRarity, { border: string; glow: string; color:
   },
 };
 
-const GESTURE_BADGE: Record<HudSnapshotV2['activeGesture'], { icon: string; label: string }> = {
-  none: { icon: '◌', label: '未识别' },
-  palm: { icon: '✋', label: '张掌 · 走位' },
-  pinch: { icon: '🤏', label: '捏合 · 施法' },
-  fist: { icon: '✊', label: '握拳 · 清屏' },
+const GESTURE_BADGE: Record<ActiveGesture, { icon: string; label: string; color: string }> = {
+  none: { icon: '◌', label: '未识别', color: C.dim },
+  palm: { icon: '✋', label: '张掌 · 走位', color: C.cyan },
+  pinch: { icon: '🤏', label: '捏合 · 施法', color: C.cyan },
+  fist: { icon: '✊', label: '握拳 · 清屏', color: C.purple },
+  pistol: { icon: '🔫', label: '自动施法', color: C.cyan },
+  fist_charge: { icon: '✊', label: '握拳蓄力中', color: C.purple },
+  palm_release: { icon: '🖐️', label: '释放大招', color: C.gold },
 };
 
 const KEYFRAMES = `
 @keyframes ag-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
 @keyframes ag-spin-rev { from { transform: rotate(360deg); } to { transform: rotate(0deg); } }
 @keyframes ag-breathe { 0%, 100% { opacity: 0.85; box-shadow: 0 0 14px rgba(0,240,255,0.2); } 50% { opacity: 1; box-shadow: 0 0 28px rgba(184,41,255,0.45); } }
+@keyframes ag-gold-pulse { 0%, 100% { box-shadow: 0 0 14px rgba(255,209,102,0.45), 0 0 28px rgba(255,209,102,0.2); border-color: rgba(255,209,102,0.75); } 50% { box-shadow: 0 0 28px rgba(255,209,102,0.9), 0 0 48px rgba(255,209,102,0.45); border-color: rgba(255,209,102,1); } }
 @keyframes ag-card-in { 0% { opacity: 0; transform: translateY(26px) scale(0.92); } 100% { opacity: 1; transform: translateY(0) scale(1); } }
 @keyframes ag-fade-in { from { opacity: 0; } to { opacity: 1; } }
 @keyframes ag-pulse-ring { 0%, 100% { transform: scale(1); opacity: 0.82; } 50% { transform: scale(1.06); opacity: 1; } }
@@ -90,6 +102,15 @@ const glassStyle: React.CSSProperties = {
   border: '1px solid rgba(0, 240, 255, 0.22)',
   boxShadow: '0 8px 28px rgba(2, 5, 16, 0.58), inset 0 1px 0 rgba(255, 255, 255, 0.06)',
   borderRadius: 14,
+};
+
+/** 局内 HUD 减负：更通透、细边框、更紧凑留白，把视觉焦点让给战场。 */
+const hudCardStyle: React.CSSProperties = {
+  ...glassStyle,
+  background: C.hudGlass,
+  border: '1px solid rgba(0, 240, 255, 0.14)',
+  boxShadow: '0 6px 20px rgba(2, 5, 16, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.04)',
+  borderRadius: 11,
 };
 
 const labelStyle: React.CSSProperties = {
@@ -112,38 +133,72 @@ const smallBtnStyle: React.CSSProperties = {
   transition: 'background 0.15s ease, border-color 0.15s ease',
 };
 
-/** 将 v1 HudSnapshot 无缝补全为 v2 快照（组件独立兼容层）。 */
-function coerceHudV2(raw: HudSnapshot | HudSnapshotV2, debug?: DebugSnapshot): HudSnapshotV2 {
+/** 将 v1/v2/v3 HudSnapshot 无缝补全为 v3 快照（组件独立兼容层）。 */
+function coerceHudV3(
+  raw: HudSnapshot | HudSnapshotV2 | HudSnapshotV3,
+  debug?: DebugSnapshot,
+): HudSnapshotV3 {
   const v2 = raw as Partial<HudSnapshotV2>;
-  if (
+  const v3 = raw as Partial<HudSnapshotV3>;
+  const isV2 =
     typeof v2.inputMode === 'string' &&
-    v2.tutorial &&
-    v2.upgradeModal &&
-    typeof v2.combo === 'number'
-  ) {
-    return raw as HudSnapshotV2;
-  }
-  const pose: GesturePose = debug?.gesturePose ?? 'none';
-  const activeGesture: HudSnapshotV2['activeGesture'] =
-    pose === 'open_palm' ? 'palm' : pose === 'pinch' ? 'pinch' : pose === 'fist' ? 'fist' : 'none';
-  const confidence = activeGesture === 'none' ? 0 : clamp01(Math.max(debug?.isHandTracked ? 0.75 : 0, 0.8));
+    Boolean(v2.tutorial) &&
+    Boolean(v2.upgradeModal) &&
+    typeof v2.combo === 'number';
+  const base: HudSnapshotV2 = isV2
+    ? (raw as HudSnapshotV2)
+    : (() => {
+        const pose: GesturePose = debug?.gesturePose ?? 'none';
+        const activeGesture: ActiveGesture =
+          pose === 'open_palm' ? 'palm' : pose === 'pinch' ? 'pinch' : pose === 'fist' ? 'fist' : 'none';
+        const confidence = activeGesture === 'none' ? 0 : clamp01(Math.max(debug?.isHandTracked ? 0.75 : 0, 0.8));
+        return {
+          ...raw,
+          inputMode: raw.activeSource === 'gesture' ? 'gesture' : 'mouse_keyboard',
+          activeGesture,
+          gestureConfidence: confidence,
+          tutorial: { active: false, step: 'done', progress: 1 },
+          combo: 0,
+          maxCombo: 0,
+          comboMultiplier: 1,
+          comboDecayRatio: 0,
+          grazeCount: 0,
+          shield: 0,
+          maxShield: 0,
+          fistCooldownRatio: 0,
+          boss: null,
+          upgradeModal: { open: false, options: [], hoverIndex: null, hoverProgress: 0 },
+          ownedUpgrades: [],
+        };
+      })();
+
+  const modal = base.upgradeModal;
+  const v3Modal = v3.upgradeModal;
+  const hoverIndex = modal.hoverIndex ?? null;
+  const detectedFingerCount: 1 | 2 | 3 | null =
+    v3Modal && v3Modal.detectedFingerCount !== undefined
+      ? v3Modal.detectedFingerCount
+      : hoverIndex !== null && hoverIndex >= 0 && hoverIndex <= 2
+        ? ((hoverIndex + 1) as 1 | 2 | 3)
+        : null;
+  const confirmProgress: number =
+    v3Modal?.confirmProgress !== undefined
+      ? clamp01(v3Modal.confirmProgress)
+      : hoverIndex !== null
+        ? clamp01(modal.hoverProgress ?? 0)
+        : 0;
+
   return {
-    ...raw,
-    inputMode: raw.activeSource === 'gesture' ? 'gesture' : 'mouse_keyboard',
-    activeGesture,
-    gestureConfidence: confidence,
-    tutorial: { active: false, step: 'done', progress: 1 },
-    combo: 0,
-    maxCombo: 0,
-    comboMultiplier: 1,
-    comboDecayRatio: 0,
-    grazeCount: 0,
-    shield: 0,
-    maxShield: 0,
-    fistCooldownRatio: 0,
-    boss: null,
-    upgradeModal: { open: false, options: [], hoverIndex: null, hoverProgress: 0 },
-    ownedUpgrades: [],
+    ...base,
+    activeGesture: v3.activeGesture ?? base.activeGesture,
+    ultCharging: Boolean(v3.ultCharging),
+    ultChargeHoldRatio: clamp01(v3.ultChargeHoldRatio ?? 0),
+    ultReadyToRelease: Boolean(v3.ultReadyToRelease),
+    upgradeModal: {
+      ...modal,
+      detectedFingerCount,
+      confirmProgress,
+    },
   };
 }
 
@@ -407,6 +462,27 @@ function ArcaneCircle(): React.ReactElement {
   );
 }
 
+const TITLE_GESTURE_CARDS = [
+  {
+    icon: '🔫',
+    title: '枪形走位 + 自动连发',
+    desc: '手肘撑桌，手腕微动自动开火',
+    accent: C.cyan,
+  },
+  {
+    icon: '✊→🖐️',
+    title: '握拳蓄力 → 张掌清屏',
+    desc: '蓄满能量先握拳再张掌炸场',
+    accent: C.gold,
+  },
+  {
+    icon: '☝️✌️🤟',
+    title: '暂停比 1 / 2 / 3 选卡',
+    desc: '纯手势选技能，无需碰鼠标',
+    accent: C.purple,
+  },
+] as const;
+
 function TitleScreen({
   hud,
   muted,
@@ -415,7 +491,7 @@ function TitleScreen({
   onReplayTutorial,
   onToggleMute,
 }: {
-  hud: HudSnapshotV2;
+  hud: HudSnapshotV3;
   muted: boolean;
   onStartGesture: (opts?: { replayTutorial?: boolean }) => void;
   onStartMouse: (opts?: { replayTutorial?: boolean }) => void;
@@ -514,7 +590,7 @@ function TitleScreen({
           </div>
         ) : null}
 
-        <div style={{ ...labelStyle, textAlign: 'left', marginBottom: 8 }}>前置 3 步速览 · 手势 / 键鼠</div>
+        <div style={{ ...labelStyle, textAlign: 'left', marginBottom: 8 }}>手势 3 步速览 · v3 纯手势操控</div>
         <div
           style={{
             display: 'grid',
@@ -523,44 +599,30 @@ function TitleScreen({
             marginBottom: 20,
           }}
         >
-          {(['move', 'cast', 'clear'] as const).map((step, idx) => {
-            const copy = TUTORIAL_STEPS_COPY[step];
-            return (
-              <div
-                key={step}
-                style={{
-                  padding: '12px 10px',
-                  borderRadius: 11,
-                  background: 'rgba(7, 11, 25, 0.62)',
-                  border: '1px solid rgba(0, 240, 255, 0.16)',
-                  textAlign: 'left',
-                  animation: `ag-card-in 0.45s ease ${idx * 80}ms both`,
-                }}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                  <span style={{ fontSize: 24 }}>{copy.gesture.icon}</span>
-                  <span style={{ ...labelStyle, color: C.cyan }}>0{idx + 1}</span>
-                </div>
-                <div style={{ marginTop: 6, fontSize: 13, fontWeight: 700, color: C.text }}>
-                  {copy.gesture.action}
-                </div>
-                <div style={{ marginTop: 3, fontSize: 11, color: '#9FB4D4', lineHeight: 1.45 }}>
-                  {copy.gesture.desc}
-                </div>
-                <div
-                  style={{
-                    marginTop: 8,
-                    paddingTop: 6,
-                    borderTop: '1px solid rgba(255, 255, 255, 0.08)',
-                    fontSize: 10.5,
-                    color: C.gold,
-                  }}
-                >
-                  键鼠：{copy.mouse_keyboard.action}
-                </div>
+          {TITLE_GESTURE_CARDS.map((card, idx) => (
+            <div
+              key={card.title}
+              style={{
+                padding: '12px 10px',
+                borderRadius: 11,
+                background: 'rgba(7, 11, 25, 0.62)',
+                border: `1px solid ${card.accent}33`,
+                textAlign: 'left',
+                animation: `ag-card-in 0.45s ease ${idx * 80}ms both`,
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                <span style={{ fontSize: 22 }}>{card.icon}</span>
+                <span style={{ ...labelStyle, color: card.accent }}>0{idx + 1}</span>
               </div>
-            );
-          })}
+              <div style={{ marginTop: 6, fontSize: 13, fontWeight: 700, color: C.text }}>
+                {card.title}
+              </div>
+              <div style={{ marginTop: 3, fontSize: 11, color: '#9FB4D4', lineHeight: 1.45 }}>
+                {card.desc}
+              </div>
+            </div>
+          ))}
         </div>
 
         <div style={{ display: 'flex', gap: 12, justifyContent: 'center', flexWrap: 'wrap' }}>
@@ -601,19 +663,103 @@ function TitleScreen({
   );
 }
 
+const GESTURE_TUTORIAL_STEPS = [
+  { label: '1/2 枪形走位连发', copy: TUTORIAL_STEPS_COPY.move.gesture },
+  { label: '2/2 握拳蓄力张掌清屏', copy: TUTORIAL_STEPS_COPY.clear.gesture },
+] as const;
+
 function TutorialBar({
   hud,
   onSkipTutorial,
 }: {
-  hud: HudSnapshotV2;
+  hud: HudSnapshotV3;
   onSkipTutorial?: () => void;
 }): React.ReactElement | null {
   if (!hud.tutorial.active || hud.phase !== 'playing') return null;
   const step: TutorialStep = hud.tutorial.step;
   if (step === 'done') return null;
+
+  const isGesture = hud.inputMode === 'gesture';
+  const skipButton = onSkipTutorial ? (
+    <button
+      type="button"
+      onClick={onSkipTutorial}
+      style={{ ...smallBtnStyle, position: 'absolute', top: 14, right: 14, zIndex: 5, padding: '7px 12px' }}
+    >
+      跳过教学 (ESC)
+    </button>
+  ) : null;
+
+  if (isGesture) {
+    const activeIdx = step === 'clear' ? 1 : 0;
+    const current = GESTURE_TUTORIAL_STEPS[activeIdx];
+    return (
+      <>
+        <div
+          style={{
+            ...hudCardStyle,
+            position: 'absolute',
+            top: 12,
+            left: '50%',
+            transform: 'translateX(-50%)',
+            width: 'min(430px, calc(100vw - 40px))',
+            padding: '7px 12px 9px',
+            borderColor: 'rgba(0, 240, 255, 0.26)',
+            pointerEvents: 'none',
+            zIndex: 4,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            {GESTURE_TUTORIAL_STEPS.map((item, idx) => {
+              const active = idx === activeIdx;
+              const done = idx < activeIdx;
+              return (
+                <div
+                  key={item.label}
+                  style={{
+                    flex: 1,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: 6,
+                    padding: '5px 8px',
+                    borderRadius: 8,
+                    fontSize: 11.5,
+                    fontWeight: active ? 700 : 500,
+                    color: active ? C.cyan : done ? C.green : C.dim,
+                    background: active ? 'rgba(0, 240, 255, 0.12)' : 'rgba(255, 255, 255, 0.03)',
+                    border: `1px solid ${active ? 'rgba(0, 240, 255, 0.45)' : 'rgba(255, 255, 255, 0.07)'}`,
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  <span style={{ fontSize: 14 }}>{item.copy.icon}</span>
+                  <span>{done ? '✓ ' : ''}{item.label}</span>
+                </div>
+              );
+            })}
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 6 }}>
+            <span style={{ fontSize: 11, color: C.text, fontWeight: 600 }}>{current.copy.action}</span>
+            <span style={{ fontSize: 10, color: C.dim, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {current.copy.hint}
+            </span>
+          </div>
+          <div style={{ marginTop: 5 }}>
+            <Bar
+              value={hud.tutorial.progress}
+              color={`linear-gradient(90deg, ${C.cyan}, ${C.gold})`}
+              glow
+              height={3}
+            />
+          </div>
+        </div>
+        {skipButton}
+      </>
+    );
+  }
+
   const copy = TUTORIAL_STEPS_COPY[step];
-  const mode = hud.inputMode === 'gesture' ? 'gesture' : 'mouse_keyboard';
-  const guide = copy[mode];
+  const guide = copy.mouse_keyboard;
   const stepNumber = step === 'move' ? 1 : step === 'cast' ? 2 : 3;
 
   return (
@@ -667,7 +813,7 @@ function TutorialBar({
             <div style={{ fontSize: 12, fontWeight: 600, color: C.text, marginTop: 2 }}>
               {guide.action}
               <span style={{ marginLeft: 8, fontSize: 10.5, fontWeight: 400, color: C.dim }}>
-                {mode === 'gesture' ? '手势模式' : '键鼠模式'}
+                键鼠模式
               </span>
             </div>
             <div style={{ marginTop: 5 }}>
@@ -684,29 +830,29 @@ function TutorialBar({
           </div>
         </div>
       </div>
-      {onSkipTutorial ? (
-        <button
-          type="button"
-          onClick={onSkipTutorial}
-          style={{ ...smallBtnStyle, position: 'absolute', top: 14, right: 14, zIndex: 5, padding: '7px 12px' }}
-        >
-          跳过教学 (ESC)
-        </button>
-      ) : null}
+      {skipButton}
     </>
   );
 }
 
-function BossBar({ hud, tutorialActive }: { hud: HudSnapshotV2; tutorialActive: boolean }): React.ReactElement | null {
+function BossBar({
+  hud,
+  tutorialActive,
+  tutorialCompact,
+}: {
+  hud: HudSnapshotV3;
+  tutorialActive: boolean;
+  tutorialCompact: boolean;
+}): React.ReactElement | null {
   const boss = hud.boss;
   if (!boss?.active) return null;
   const ratio = boss.maxHp > 0 ? boss.hp / boss.maxHp : 0;
   return (
     <div
       style={{
-        ...glassStyle,
+        ...hudCardStyle,
         position: 'absolute',
-        top: tutorialActive ? 122 : 14,
+        top: tutorialActive ? (tutorialCompact ? 88 : 122) : 14,
         left: '50%',
         transform: 'translateX(-50%)',
         width: 'min(440px, calc(100vw - 490px))',
@@ -760,46 +906,87 @@ function UltRing({
   hud,
   inputMode,
 }: {
-  hud: HudSnapshotV2;
-  inputMode: HudSnapshotV2['inputMode'];
+  hud: HudSnapshotV3;
+  inputMode: HudSnapshotV3['inputMode'];
 }): React.ReactElement {
   const charge = clamp01(hud.ultMaxCharge > 0 ? hud.ultCharge / hud.ultMaxCharge : 0);
   const cooling = clamp01(hud.fistCooldownRatio);
   const ready = hud.ultReady && cooling <= 0.01;
+  const charging = hud.ultCharging && inputMode === 'gesture';
+  const holdRatio = clamp01(hud.ultChargeHoldRatio);
+  const readyToRelease = charging && hud.ultReadyToRelease;
+  const ringColor = charging ? (readyToRelease ? C.gold : C.purple) : ready ? C.gold : C.purple;
+  const ringRatio = charging ? holdRatio : ready ? 1 : charge;
   const radius = 38;
   const circ = 2 * Math.PI * radius;
+  const statusText = charging
+    ? readyToRelease
+      ? '🖐️ 张掌释放！'
+      : '握拳蓄力中…'
+    : cooling > 0.01
+      ? '冷却中'
+      : ready
+        ? '蓄势就绪'
+        : '能量充能';
+  const hintText = charging
+    ? readyToRelease
+      ? '蓄力已达标 · 张开五指即刻清屏'
+      : '保持握拳，蓄力变金即可张掌'
+    : inputMode === 'gesture'
+      ? ready
+        ? '握拳释放清屏'
+        : '满能后握拳或 E / F / 右键清屏'
+      : ready
+        ? '按 E / F / 右键 释放清屏'
+        : '满能后握拳或 E / F / 右键清屏';
+
   return (
     <div
       style={{
-        ...glassStyle,
+        ...hudCardStyle,
         position: 'absolute',
         bottom: 14,
         left: 14,
-        width: 168,
-        padding: '10px 12px',
+        width: 184,
+        padding: '9px 11px',
         display: 'flex',
         alignItems: 'center',
         gap: 10,
-        borderColor: ready ? 'rgba(255, 209, 102, 0.65)' : 'rgba(184, 41, 255, 0.35)',
-        animation: ready ? 'ag-breathe 1.4s ease-in-out infinite' : undefined,
+        borderColor: readyToRelease
+          ? 'rgba(255, 209, 102, 0.85)'
+          : charging
+            ? 'rgba(184, 41, 255, 0.65)'
+            : ready
+              ? 'rgba(255, 209, 102, 0.55)'
+              : 'rgba(0, 240, 255, 0.14)',
+        animation: readyToRelease
+          ? 'ag-gold-pulse 0.9s ease-in-out infinite'
+          : charging
+            ? undefined
+            : ready
+              ? 'ag-breathe 1.4s ease-in-out infinite'
+              : undefined,
       }}
     >
-      <div style={{ position: 'relative', width: 88, height: 88, flexShrink: 0 }}>
-        <svg viewBox="0 0 88 88" style={{ width: 88, height: 88, transform: 'rotate(-90deg)' }}>
+      <div style={{ position: 'relative', width: 82, height: 82, flexShrink: 0 }}>
+        <svg viewBox="0 0 88 88" style={{ width: 82, height: 82, transform: 'rotate(-90deg)' }}>
           <circle cx="44" cy="44" r={radius} fill="none" stroke="rgba(255,255,255,0.08)" strokeWidth="6" />
           <circle
             cx="44"
             cy="44"
             r={radius}
             fill="none"
-            stroke={ready ? C.gold : C.purple}
-            strokeWidth="6"
+            stroke={ringColor}
+            strokeWidth={charging ? 7 : 6}
             strokeLinecap="round"
             strokeDasharray={circ}
-            strokeDashoffset={circ * (1 - (ready ? 1 : charge))}
-            style={{ transition: 'stroke-dashoffset 0.18s ease-out' }}
+            strokeDashoffset={circ * (1 - ringRatio)}
+            style={{
+              transition: 'stroke-dashoffset 0.08s linear',
+              filter: charging ? `drop-shadow(0 0 6px ${ringColor})` : undefined,
+            }}
           />
-          {cooling > 0.01 ? (
+          {cooling > 0.01 && !charging ? (
             <circle
               cx="44"
               cy="44"
@@ -823,25 +1010,80 @@ function UltRing({
             justifyContent: 'center',
           }}
         >
-          <span style={{ fontSize: 22 }}>✊</span>
-          <span style={{ fontFamily: MONO_STACK, fontSize: 10, color: ready ? C.gold : C.dim }}>
-            {cooling > 0.01 ? `${Math.round(cooling * 100)}%` : `${Math.floor(charge * 100)}%`}
+          <span style={{ fontSize: 21 }}>{readyToRelease ? '🖐️' : '✊'}</span>
+          <span style={{ fontFamily: MONO_STACK, fontSize: 10, color: ringColor }}>
+            {charging
+              ? `${Math.round(holdRatio * 100)}%`
+              : cooling > 0.01
+                ? `${Math.round(cooling * 100)}%`
+                : `${Math.floor(charge * 100)}%`}
           </span>
         </div>
       </div>
-      <div style={{ minWidth: 0 }}>
-        <div style={labelStyle}>清屏大招</div>
-        <div style={{ fontSize: 12, fontWeight: 700, color: ready ? C.gold : C.text, marginTop: 3 }}>
-          {cooling > 0.01 ? '冷却中' : ready ? '蓄势就绪' : '能量充能'}
+      <div style={{ minWidth: 0, flex: 1 }}>
+        <div style={labelStyle}>{charging ? '大招蓄力' : '清屏大招'}</div>
+        <div
+          style={{
+            fontSize: 12,
+            fontWeight: 700,
+            color: readyToRelease ? C.gold : charging ? ringColor : ready ? C.gold : C.text,
+            marginTop: 3,
+            textShadow: readyToRelease ? `0 0 12px ${C.gold}` : undefined,
+          }}
+        >
+          {statusText}
         </div>
-        <div style={{ fontSize: 10.5, color: C.dim, marginTop: 4, lineHeight: 1.4 }}>
-          {ready
-            ? inputMode === 'gesture'
-              ? '握拳释放清屏'
-              : '按 E / F / 右键 释放清屏'
-            : '满能后握拳或 E / F / 右键清屏'}
+        {charging ? (
+          <div style={{ marginTop: 6 }}>
+            <Bar
+              value={holdRatio}
+              color={readyToRelease ? C.gold : `linear-gradient(90deg, ${C.purple}, ${C.gold})`}
+              glow
+              height={5}
+            />
+          </div>
+        ) : null}
+        <div style={{ fontSize: 10, color: C.dim, marginTop: 4, lineHeight: 1.35 }}>
+          {hintText}
         </div>
       </div>
+    </div>
+  );
+}
+
+/** 屏幕中央偏下轻提示（非遮挡浮标）：仅在手势蓄力期间出现。 */
+function UltChargeHint({
+  hud,
+  inputMode,
+}: {
+  hud: HudSnapshotV3;
+  inputMode: HudSnapshotV3['inputMode'];
+}): React.ReactElement | null {
+  if (hud.phase !== 'playing' || !hud.ultCharging || inputMode !== 'gesture') return null;
+  const ready = hud.ultReadyToRelease;
+  return (
+    <div
+      style={{
+        position: 'absolute',
+        bottom: 68,
+        left: '50%',
+        transform: 'translateX(-50%)',
+        padding: '6px 16px',
+        borderRadius: 999,
+        fontSize: ready ? 13 : 11.5,
+        fontWeight: 700,
+        whiteSpace: 'nowrap',
+        pointerEvents: 'none',
+        background: ready ? 'rgba(7, 11, 25, 0.62)' : 'rgba(7, 11, 25, 0.44)',
+        border: `1px solid ${ready ? 'rgba(255, 209, 102, 0.72)' : 'rgba(184, 41, 255, 0.45)'}`,
+        color: ready ? C.gold : '#DDB8FF',
+        textShadow: ready ? `0 0 12px rgba(255, 209, 102, 0.75)` : undefined,
+        boxShadow: ready ? '0 0 20px rgba(255, 209, 102, 0.28)' : undefined,
+        animation: ready ? 'ag-gold-pulse 0.9s ease-in-out infinite' : undefined,
+        zIndex: 6,
+      }}
+    >
+      {ready ? '🖐️ 张开五指释放清屏！' : '✊ 蓄力中…'}
     </div>
   );
 }
@@ -850,35 +1092,40 @@ function GestureBadge({
   hud,
   pipVisible,
 }: {
-  hud: HudSnapshotV2;
+  hud: HudSnapshotV3;
   pipVisible: boolean;
 }): React.ReactElement {
-  const badge = GESTURE_BADGE[hud.activeGesture];
+  const badge = GESTURE_BADGE[hud.activeGesture] ?? GESTURE_BADGE.none;
+  const fightingReady = hud.activeGesture === 'fist_charge' && hud.ultReadyToRelease;
+  const badgeColor = fightingReady ? C.gold : badge.color;
   const confidence = clamp01(hud.gestureConfidence);
+  const isRelease = hud.activeGesture === 'palm_release' || fightingReady;
   return (
     <div
       style={{
-        ...glassStyle,
+        ...hudCardStyle,
         position: 'absolute',
         right: 14,
         bottom: pipVisible ? 146 : 14,
-        width: 160,
-        padding: '8px 10px',
+        width: 164,
+        padding: '7px 10px',
+        borderColor: isRelease ? 'rgba(255, 209, 102, 0.65)' : 'rgba(0, 240, 255, 0.14)',
+        animation: isRelease ? 'ag-gold-pulse 0.9s ease-in-out infinite' : undefined,
         pointerEvents: 'none',
       }}
     >
       <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
         <span style={{ fontSize: 17 }}>{badge.icon}</span>
-        <span style={{ fontSize: 11.5, fontWeight: 700, color: C.text }}>{badge.label}</span>
-        <span style={{ marginLeft: 'auto', fontFamily: MONO_STACK, fontSize: 10, color: C.cyan }}>
+        <span style={{ fontSize: 11.5, fontWeight: 700, color: badgeColor }}>{badge.label}</span>
+        <span style={{ marginLeft: 'auto', fontFamily: MONO_STACK, fontSize: 10, color: badgeColor }}>
           {Math.round(confidence * 100)}%
         </span>
       </div>
       <div style={{ marginTop: 6 }}>
         <Bar
           value={confidence}
-          color={`linear-gradient(90deg, ${C.cyan}, ${C.purple})`}
-          glow={confidence > 0.6}
+          color={isRelease ? C.gold : `linear-gradient(90deg, ${C.cyan}, ${C.purple})`}
+          glow={confidence > 0.6 || isRelease}
           height={4}
         />
       </div>
@@ -893,12 +1140,25 @@ function UpgradeModal({
   hud,
   onSelectUpgrade,
 }: {
-  hud: HudSnapshotV2;
+  hud: HudSnapshotV3;
   onSelectUpgrade?: (upgradeId: string) => void;
 }): React.ReactElement | null {
   const modal = hud.upgradeModal;
   if (!modal.open) return null;
   const options = modal.options.length > 0 ? modal.options : UPGRADE_CARDS.slice(0, 3);
+  const gestureMode = hud.inputMode === 'gesture';
+  const fingerIndex = modal.detectedFingerCount != null ? modal.detectedFingerCount - 1 : null;
+  const activeIndex: number | null =
+    gestureMode && fingerIndex !== null ? fingerIndex : (modal.hoverIndex ?? null);
+  const activeProgress: number = clamp01(
+    fingerIndex !== null
+      ? modal.confirmProgress
+      : activeIndex !== null
+        ? (modal.hoverProgress ?? 0)
+        : 0,
+  );
+  const activeBadge = activeIndex !== null ? UPGRADE_FINGER_BADGES[activeIndex] : undefined;
+
   return (
     <div
       style={{
@@ -929,132 +1189,214 @@ function UpgradeModal({
             textShadow: `0 0 24px rgba(0, 240, 255, 0.35)`,
           }}
         >
-          三选一 · 铭刻你的流派
+          ⏸ 战斗已暂停 · 选择奥术强化
         </h2>
         <div style={{ fontSize: 11.5, color: C.dim }}>
-          鼠标点击 · 键盘 1 / 2 / 3 · 手势光标悬停 1.2s 自动确认
+          {gestureMode
+            ? '纯手势：竖起 1 / 2 / 3 根手指稳住 0.8 秒选卡（亦支持点击或键盘 1 / 2 / 3）'
+            : '鼠标点击 · 键盘 1 / 2 / 3 · 手势比 1/2/3 保持 0.8s 自动确认'}
         </div>
       </div>
 
       <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', justifyContent: 'center', padding: '0 16px' }}>
         {options.slice(0, 3).map((card, idx) => {
           const rarity = RARITY_STYLE[card.rarity];
-          const hovering = modal.hoverIndex === idx;
-          const progress = hovering ? clamp01(modal.hoverProgress) : 0;
+          const fingerBadge = UPGRADE_FINGER_BADGES[idx];
+          const hovering = activeIndex === idx;
+          const progress = hovering ? activeProgress : 0;
           return (
-            <button
+            <div
               key={card.id}
-              type="button"
-              onClick={() => onSelectUpgrade?.(card.id)}
               style={{
-                position: 'relative',
-                width: 222,
-                minHeight: 306,
-                padding: '18px 16px 16px',
-                borderRadius: 16,
-                cursor: 'pointer',
-                textAlign: 'left',
-                fontFamily: FONT_STACK,
-                color: C.text,
-                background:
-                  'linear-gradient(165deg, rgba(19, 27, 52, 0.94), rgba(7, 11, 25, 0.96))',
-                border: `1px solid ${rarity.border}`,
-                boxShadow: `0 10px 34px rgba(0,0,0,0.55), 0 0 ${hovering ? 34 : 18}px ${rarity.glow}, inset 0 1px 0 rgba(255,255,255,0.08)`,
                 animation: `ag-card-in 0.48s cubic-bezier(0.2, 0.9, 0.25, 1) ${idx * 110}ms both`,
-                transition: 'transform 0.16s ease, box-shadow 0.16s ease',
               }}
             >
-              {hovering ? (
-                <svg
-                  viewBox="0 0 100 100"
-                  preserveAspectRatio="none"
-                  aria-hidden
-                  style={{ position: 'absolute', inset: -6, width: 'calc(100% + 12px)', height: 'calc(100% + 12px)', pointerEvents: 'none' }}
-                >
-                  <rect
-                    x="1"
-                    y="1"
-                    width="98"
-                    height="98"
-                    rx="5"
-                    fill="none"
-                    stroke={C.gold}
-                    strokeWidth="1.4"
-                    pathLength={100}
-                    strokeDasharray="100"
-                    strokeDashoffset={100 - progress * 100}
-                    transform="rotate(-90 50 50)"
-                  />
-                </svg>
-              ) : null}
-
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span
-                  style={{
-                    ...labelStyle,
-                    color: rarity.color,
-                    fontSize: 9.5,
-                  }}
-                >
-                  {rarity.label}
-                </span>
-                <span
-                  style={{
-                    padding: '2px 7px',
-                    borderRadius: 5,
-                    fontSize: 10,
-                    border: `1px solid ${rarity.border}`,
-                    color: rarity.color,
-                  }}
-                >
-                  {card.tag}
-                </span>
-              </div>
-
-              <div
+              <button
+                type="button"
+                onClick={() => onSelectUpgrade?.(card.id)}
                 style={{
-                  margin: '18px auto 14px',
-                  width: 62,
-                  height: 62,
-                  borderRadius: '50%',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  fontSize: 28,
+                  position: 'relative',
+                  width: 222,
+                  minHeight: 322,
+                  padding: '24px 16px 16px',
+                  borderRadius: 16,
+                  cursor: 'pointer',
+                  textAlign: 'left',
+                  fontFamily: FONT_STACK,
+                  color: C.text,
+                  background:
+                    'linear-gradient(165deg, rgba(19, 27, 52, 0.94), rgba(7, 11, 25, 0.96))',
                   border: `1px solid ${rarity.border}`,
-                  background: `radial-gradient(circle, ${rarity.glow}, rgba(7, 11, 25, 0.2))`,
-                  boxShadow: `0 0 22px ${rarity.glow}`,
+                  boxShadow: `0 10px 34px rgba(0,0,0,0.55), 0 0 ${hovering ? 36 : 18}px ${rarity.glow}, inset 0 1px 0 rgba(255,255,255,0.08)`,
+                  transform: hovering ? 'translateY(-8px) scale(1.05)' : 'translateY(0) scale(1)',
+                  transition: 'transform 0.18s ease, box-shadow 0.16s ease',
+                  zIndex: hovering ? 2 : 1,
                 }}
               >
-                {card.icon ?? '✦'}
-              </div>
+                {fingerBadge ? (
+                  <div
+                    style={{
+                      position: 'absolute',
+                      top: -17,
+                      left: '50%',
+                      transform: 'translateX(-50%)',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 5,
+                      padding: '4px 12px',
+                      borderRadius: 999,
+                      whiteSpace: 'nowrap',
+                      fontSize: 13,
+                      fontWeight: 800,
+                      letterSpacing: '0.03em',
+                      color: hovering ? C.gold : C.text,
+                      background: 'rgba(7, 11, 25, 0.94)',
+                      border: `1px solid ${hovering ? C.gold : 'rgba(255, 209, 102, 0.55)'}`,
+                      boxShadow: hovering ? `0 0 18px rgba(255, 209, 102, 0.55)` : '0 4px 12px rgba(0,0,0,0.5)',
+                    }}
+                  >
+                    <span style={{ fontSize: 20, lineHeight: 1 }}>{fingerBadge.emoji}</span>
+                    <span>{fingerBadge.label}</span>
+                  </div>
+                ) : null}
 
-              <div style={{ fontSize: 17, fontWeight: 800, color: C.text, textAlign: 'center', letterSpacing: '0.04em' }}>
-                {card.title}
-              </div>
-              <div style={{ marginTop: 10, fontSize: 12, color: '#B9CAE6', lineHeight: 1.65, minHeight: 62 }}>
-                {card.desc}
-              </div>
+                {hovering ? (
+                  <svg
+                    viewBox="0 0 100 100"
+                    preserveAspectRatio="none"
+                    aria-hidden
+                    style={{
+                      position: 'absolute',
+                      inset: -6,
+                      width: 'calc(100% + 12px)',
+                      height: 'calc(100% + 12px)',
+                      pointerEvents: 'none',
+                      filter: `drop-shadow(0 0 6px ${C.gold})`,
+                    }}
+                  >
+                    <rect
+                      x="1"
+                      y="1"
+                      width="98"
+                      height="98"
+                      rx="5"
+                      fill="none"
+                      stroke={C.gold}
+                      strokeWidth="2.2"
+                      pathLength={100}
+                      strokeDasharray="100"
+                      strokeDashoffset={100 - progress * 100}
+                      transform="rotate(-90 50 50)"
+                      style={{ transition: 'stroke-dashoffset 0.08s linear' }}
+                    />
+                  </svg>
+                ) : null}
 
-              <div
-                style={{
-                  marginTop: 16,
-                  paddingTop: 10,
-                  borderTop: '1px solid rgba(255,255,255,0.08)',
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  fontSize: 10.5,
-                  color: C.dim,
-                }}
-              >
-                <span>{card.archetype === 'barrage' ? '弹幕压制' : card.archetype === 'control' ? '控场保命' : '风险收益'}</span>
-                <span style={{ fontFamily: MONO_STACK, color: rarity.color, fontWeight: 700 }}>[{idx + 1}]</span>
-              </div>
-            </button>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <span
+                    style={{
+                      ...labelStyle,
+                      color: rarity.color,
+                      fontSize: 9.5,
+                    }}
+                  >
+                    {rarity.label}
+                  </span>
+                  <span
+                    style={{
+                      padding: '2px 7px',
+                      borderRadius: 5,
+                      fontSize: 10,
+                      border: `1px solid ${rarity.border}`,
+                      color: rarity.color,
+                    }}
+                  >
+                    {card.tag}
+                  </span>
+                </div>
+
+                <div
+                  style={{
+                    margin: '16px auto 12px',
+                    width: 62,
+                    height: 62,
+                    borderRadius: '50%',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    fontSize: 28,
+                    border: `1px solid ${rarity.border}`,
+                    background: `radial-gradient(circle, ${rarity.glow}, rgba(7, 11, 25, 0.2))`,
+                    boxShadow: `0 0 22px ${rarity.glow}`,
+                  }}
+                >
+                  {card.icon ?? '✦'}
+                </div>
+
+                <div style={{ fontSize: 17, fontWeight: 800, color: C.text, textAlign: 'center', letterSpacing: '0.04em' }}>
+                  {card.title}
+                </div>
+                <div style={{ marginTop: 10, fontSize: 12, color: '#B9CAE6', lineHeight: 1.65, minHeight: 62 }}>
+                  {card.desc}
+                </div>
+
+                <div
+                  style={{
+                    marginTop: 14,
+                    paddingTop: 10,
+                    borderTop: '1px solid rgba(255,255,255,0.08)',
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    fontSize: 10.5,
+                    color: C.dim,
+                  }}
+                >
+                  <span>
+                    {hovering ? (
+                      <span style={{ color: C.gold, fontWeight: 700 }}>
+                        锁定中 {Math.round(progress * 100)}%
+                      </span>
+                    ) : card.archetype === 'barrage' ? (
+                      '弹幕压制'
+                    ) : card.archetype === 'control' ? (
+                      '控场保命'
+                    ) : (
+                      '风险收益'
+                    )}
+                  </span>
+                  <span style={{ fontFamily: MONO_STACK, color: rarity.color, fontWeight: 700 }}>[{idx + 1}]</span>
+                </div>
+              </button>
+            </div>
           );
         })}
       </div>
+
+      {gestureMode ? (
+        <div
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 8,
+            padding: '6px 14px',
+            borderRadius: 999,
+            background: 'rgba(7, 11, 25, 0.66)',
+            border: `1px solid ${activeBadge ? 'rgba(255, 209, 102, 0.55)' : 'rgba(143, 164, 200, 0.3)'}`,
+            fontSize: 11.5,
+            fontWeight: 600,
+            color: activeBadge ? C.gold : C.dim,
+            boxShadow: activeBadge ? '0 0 16px rgba(255, 209, 102, 0.2)' : undefined,
+          }}
+        >
+          <span style={{ fontSize: 15 }}>{activeBadge ? activeBadge.emoji : '🖐'}</span>
+          <span>
+            {activeBadge
+              ? `当前识别：${activeBadge.emoji} ${activeBadge.label}（稳住确认中 ${Math.round(activeProgress * 100)}%）`
+              : '请比出 1 / 2 / 3 根手指'}
+          </span>
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -1078,7 +1420,7 @@ function GameOverCard({
   hud,
   onRestart,
 }: {
-  hud: HudSnapshotV2;
+  hud: HudSnapshotV3;
   onRestart: () => void;
 }): React.ReactElement {
   const owned = hud.ownedUpgrades;
@@ -1263,7 +1605,7 @@ export function HudOverlay({
   showVideoPreview = true,
   debug,
 }: HudOverlayProps): React.ReactElement {
-  const hud = coerceHudV2(rawHud, debug);
+  const hud = coerceHudV3(rawHud, debug);
   const hpRatio = hud.maxHp > 0 ? hud.hp / hud.maxHp : 0;
   const ultRatio = hud.ultMaxCharge > 0 ? hud.ultCharge / hud.ultMaxCharge : 0;
   const wave = WAVE_CONFIGS.find((w) => w.wave === hud.waveIndex);
@@ -1308,17 +1650,21 @@ export function HudOverlay({
       <style>{KEYFRAMES}</style>
 
       <TutorialBar hud={hud} onSkipTutorial={onSkipTutorial} />
-      <BossBar hud={hud} tutorialActive={tutorialActive} />
+      <BossBar
+        hud={hud}
+        tutorialActive={tutorialActive}
+        tutorialCompact={hud.inputMode === 'gesture'}
+      />
 
       {/* 左上：护盾格 + HP 渐变血条 + 波次进度 */}
       <div
         style={{
-          ...glassStyle,
+          ...hudCardStyle,
           position: 'absolute',
           top: 14,
           left: 14,
-          width: 224,
-          padding: '11px 13px',
+          width: 212,
+          padding: '9px 11px',
           pointerEvents: 'auto',
         }}
       >
@@ -1345,12 +1691,12 @@ export function HudOverlay({
       {/* 右上：总分 + 连击倍率环 + 擦弹 + 暂停/调试 */}
       <div
         style={{
-          ...glassStyle,
+          ...hudCardStyle,
           position: 'absolute',
           top: tutorialActive ? 58 : 14,
           right: 14,
-          width: 212,
-          padding: '10px 12px',
+          width: 204,
+          padding: '8px 11px',
           pointerEvents: 'auto',
         }}
       >
@@ -1446,11 +1792,14 @@ export function HudOverlay({
       {/* 右下：实时手势状态徽章（位于摄像头画中画上方） */}
       <GestureBadge hud={hud} pipVisible={pipVisible} />
 
+      {/* 屏幕中央偏下：大招蓄力实时轻提示（非遮挡浮标） */}
+      <UltChargeHint hud={hud} inputMode={hud.inputMode} />
+
       {/* 底部中央：丢帧保护轻提示 */}
       {hud.phase === 'playing' && hud.isTrackingGrace ? (
         <div
           style={{
-            ...glassStyle,
+            ...hudCardStyle,
             position: 'absolute',
             bottom: 18,
             left: '50%',

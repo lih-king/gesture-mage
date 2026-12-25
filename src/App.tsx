@@ -12,6 +12,7 @@ import type {
   GesturePose,
   HudSnapshot,
   HudSnapshotV2,
+  HudSnapshotV3,
   InputModeOverride,
   TutorialStep,
   UpgradeCardOption,
@@ -58,9 +59,9 @@ function mergeConfig(base: GameConfig, patch: GameConfigPatch): GameConfig {
   };
 }
 
-/** 把 v1 引擎的 HudSnapshot 无缝补全为 HudSnapshotV2；v2 快照原样透传。 */
+/** 把 v1 引擎的 HudSnapshot 无缝补全为 HudSnapshotV2；v2/v3 快照原样透传。 */
 export function normalizeHudV2(
-  raw: HudSnapshot | HudSnapshotV2,
+  raw: HudSnapshot | HudSnapshotV2 | HudSnapshotV3,
   debug?: DebugSnapshot,
 ): HudSnapshotV2 {
   const v2 = raw as Partial<HudSnapshotV2>;
@@ -103,6 +104,42 @@ export function normalizeHudV2(
   };
 }
 
+/** 把 v1/v2/v3 快照统一补全为 HudSnapshotV3；v2 的 hoverIndex/hoverProgress 平滑映射到 v3 选卡字段。 */
+export function normalizeHudV3(
+  raw: HudSnapshot | HudSnapshotV2 | HudSnapshotV3,
+  debug?: DebugSnapshot,
+): HudSnapshotV3 {
+  const base = normalizeHudV2(raw, debug);
+  const v3 = raw as Partial<HudSnapshotV3>;
+  const modal = base.upgradeModal;
+  const hoverIndex = modal.hoverIndex ?? null;
+  const v3Modal = v3.upgradeModal;
+  const detectedFingerCount: 1 | 2 | 3 | null =
+    v3Modal && v3Modal.detectedFingerCount !== undefined
+      ? v3Modal.detectedFingerCount
+      : hoverIndex !== null && hoverIndex >= 0 && hoverIndex <= 2
+        ? ((hoverIndex + 1) as 1 | 2 | 3)
+        : null;
+  const confirmProgress =
+    v3Modal?.confirmProgress !== undefined
+      ? clamp01(v3Modal.confirmProgress)
+      : hoverIndex !== null
+        ? clamp01(modal.hoverProgress ?? 0)
+        : 0;
+  return {
+    ...base,
+    activeGesture: v3.activeGesture ?? base.activeGesture,
+    ultCharging: Boolean(v3.ultCharging),
+    ultChargeHoldRatio: clamp01(v3.ultChargeHoldRatio ?? 0),
+    ultReadyToRelease: Boolean(v3.ultReadyToRelease),
+    upgradeModal: {
+      ...modal,
+      detectedFingerCount,
+      confirmProgress,
+    },
+  };
+}
+
 interface AppTutorialState {
   active: boolean;
   step: TutorialStep;
@@ -117,7 +154,12 @@ export function App({ engine = null, showVideoPreview = false }: AppProps): Reac
   const defaultEngine = React.useMemo(() => createGameEngineBridge(), []);
   const activeEngine = engine ?? defaultEngine;
 
-  const [hud, setHud] = React.useState<HudSnapshot>(() => activeEngine.getHudSnapshot());
+  const [hud, setHud] = React.useState<HudSnapshot | HudSnapshotV2 | HudSnapshotV3>(
+    () =>
+      activeEngine.getHudSnapshotV3?.() ??
+      activeEngine.getHudSnapshotV2?.() ??
+      activeEngine.getHudSnapshot(),
+  );
   const [debug, setDebug] = React.useState<DebugSnapshot>(() => activeEngine.getDebugSnapshot());
   const [config, setConfig] = React.useState<GameConfig>(DEFAULT_GAME_CONFIG);
   const [debugOpen, setDebugOpen] = React.useState(false);
@@ -135,6 +177,7 @@ export function App({ engine = null, showVideoPreview = false }: AppProps): Reac
   tutorialRef.current = appTutorial;
 
   const v2Hud = React.useMemo(() => normalizeHudV2(hud, debug), [hud, debug]);
+  const v3Hud = React.useMemo(() => normalizeHudV3(hud, debug), [hud, debug]);
   const tutorialActiveRef = React.useRef(v2Hud.tutorial.active || appTutorial.active);
   tutorialActiveRef.current = v2Hud.tutorial.active || appTutorial.active;
 
@@ -149,17 +192,23 @@ export function App({ engine = null, showVideoPreview = false }: AppProps): Reac
   }, [activeEngine]);
 
   React.useEffect(() => {
-    setHud(activeEngine.getHudSnapshot());
+    setHud(
+      activeEngine.getHudSnapshotV3?.() ??
+        activeEngine.getHudSnapshotV2?.() ??
+        activeEngine.getHudSnapshot(),
+    );
     setDebug(activeEngine.getDebugSnapshot());
     setMuted(activeEngine.getMuted?.() ?? false);
   }, [activeEngine]);
 
   // 引擎若提供订阅接口则使用推送，否则以 10Hz 轮询快照，UI 与游戏主循环解耦。
   React.useEffect(() => {
-    const unsubscribe = activeEngine.subscribe?.((snapshot: HudSnapshot | HudSnapshotV2) => {
-      setHud(snapshot);
-      setDebug(activeEngine.getDebugSnapshot());
-    });
+    const unsubscribe = activeEngine.subscribe?.(
+      (snapshot: HudSnapshot | HudSnapshotV2 | HudSnapshotV3) => {
+        setHud(snapshot);
+        setDebug(activeEngine.getDebugSnapshot());
+      },
+    );
     return typeof unsubscribe === 'function' ? unsubscribe : undefined;
   }, [activeEngine]);
 
@@ -169,7 +218,10 @@ export function App({ engine = null, showVideoPreview = false }: AppProps): Reac
     const poll = (now: number): void => {
       if (now - lastPollMs >= 100) {
         lastPollMs = now;
-        const nextHud = activeEngine.getHudSnapshotV2?.() ?? activeEngine.getHudSnapshot();
+        const nextHud =
+          activeEngine.getHudSnapshotV3?.() ??
+          activeEngine.getHudSnapshotV2?.() ??
+          activeEngine.getHudSnapshot();
         setHud(nextHud);
         setDebug(activeEngine.getDebugSnapshot());
         if (v2Hud.inputMode === 'gesture' && v2Hud.activeGesture !== 'none') {
@@ -214,8 +266,8 @@ export function App({ engine = null, showVideoPreview = false }: AppProps): Reac
 
   const maybeStartAppTutorial = React.useCallback(() => {
     if (DEFAULT_GAME_CONFIG_V2.skipTutorialByDefault) return;
-    // 引擎已接入 v2 HUD / 教学状态机时完全交由引擎驱动。
-    if (activeEngine.getHudSnapshotV2) return;
+    // 引擎已接入 v2 / v3 HUD / 教学状态机时完全交由引擎驱动。
+    if (activeEngine.getHudSnapshotV2 || activeEngine.getHudSnapshotV3) return;
     if (!readTutorialDone()) beginTutorial();
   }, [activeEngine, beginTutorial]);
 
@@ -332,10 +384,12 @@ export function App({ engine = null, showVideoPreview = false }: AppProps): Reac
   // 手势姿态驱动 App 层教学进度（仅当 App 教学激活时生效）。
   React.useEffect(() => {
     if (!appTutorial.active || v2Hud.tutorial.active) return;
-    if (v2Hud.activeGesture === 'palm') advanceTutorial('move', 0.12);
-    else if (v2Hud.activeGesture === 'pinch') advanceTutorial('cast', 0.12);
-    else if (v2Hud.activeGesture === 'fist') advanceTutorial('clear', 0.14);
-  }, [v2Hud.activeGesture, v2Hud.tutorial.active, appTutorial.active, advanceTutorial]);
+    const gesture = v3Hud.activeGesture;
+    if (gesture === 'palm' || gesture === 'pistol') advanceTutorial('move', 0.12);
+    else if (gesture === 'pinch') advanceTutorial('cast', 0.12);
+    else if (gesture === 'fist' || gesture === 'fist_charge' || gesture === 'palm_release')
+      advanceTutorial('clear', 0.14);
+  }, [v3Hud.activeGesture, v2Hud.tutorial.active, appTutorial.active, advanceTutorial]);
 
   // 键盘快捷键：ESC（跳过教学 / 暂停）、1/2/3（选卡）、Enter（结算再来一局）、M（静音）。
   React.useEffect(() => {
@@ -403,7 +457,9 @@ export function App({ engine = null, showVideoPreview = false }: AppProps): Reac
   ]);
 
   const tutorial =
-    activeEngine.getHudSnapshotV2 || v2Hud.tutorial.active ? v2Hud.tutorial : appTutorial;
+    activeEngine.getHudSnapshotV2 || activeEngine.getHudSnapshotV3 || v2Hud.tutorial.active
+      ? v2Hud.tutorial
+      : appTutorial;
   const combinedOwned = [...v2Hud.ownedUpgrades, ...ownedUpgrades].reduce<
     Array<UpgradeCardOption & { count?: number }>
   >((acc, card) => {
@@ -415,8 +471,8 @@ export function App({ engine = null, showVideoPreview = false }: AppProps): Reac
     acc.push({ ...card, count: card.count ?? 1 });
     return acc;
   }, []);
-  const hudForOverlay: HudSnapshotV2 = {
-    ...v2Hud,
+  const hudForOverlay: HudSnapshotV3 = {
+    ...v3Hud,
     inputMode: uiInputMode,
     tutorial,
     ownedUpgrades: combinedOwned,

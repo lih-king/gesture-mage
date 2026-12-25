@@ -166,8 +166,10 @@ export interface GameEngineBridge {
   getMuted?: () => boolean;
   /** 读取 v2 HUD 快照（v2 引擎实现）。 */
   getHudSnapshotV2?: () => HudSnapshotV2;
+  /** 读取 v3 HUD 快照（v3 引擎实现，向后兼容 v1/v2）。 */
+  getHudSnapshotV3?: () => HudSnapshotV3;
   /** 订阅 HUD 快照推送（可选；未实现时由 App 轮询读取）。 */
-  subscribe?: (listener: (hud: HudSnapshot | HudSnapshotV2) => void) => void | (() => void);
+  subscribe?: (listener: (hud: HudSnapshot | HudSnapshotV2 | HudSnapshotV3) => void) => void | (() => void);
 }
 
 // ---------- v2 增量契约（完全向后兼容 v1） ----------
@@ -195,9 +197,15 @@ export interface BossSnapshot {
   shieldCrystalsLeft: number;
 }
 
+// ---------- v3 手势与 HUD 增量契约（完全向后兼容 v1/v2） ----------
+
+export type ActiveGestureV2 = 'none' | 'palm' | 'pinch' | 'fist';
+export type ActiveGestureV3 = 'none' | 'pistol' | 'fist_charge' | 'palm_release';
+export type ActiveGesture = ActiveGestureV2 | ActiveGestureV3;
+
 export interface HudSnapshotV2 extends HudSnapshot {
   inputMode: 'gesture' | 'mouse_keyboard';
-  activeGesture: 'none' | 'palm' | 'pinch' | 'fist';
+  activeGesture: ActiveGesture;
   gestureConfidence: number; // 0 ~ 1
   tutorial: {
     active: boolean;
@@ -216,8 +224,12 @@ export interface HudSnapshotV2 extends HudSnapshot {
   upgradeModal: {
     open: boolean;
     options: UpgradeCardOption[];
-    hoverIndex: number | null;
-    hoverProgress: number; // 0 ~ 1
+    hoverIndex?: number | null;
+    hoverProgress?: number; // 0 ~ 1
+    /** v3 可选：纯手势选卡识别到的手指数量（1/2/3 对应卡片 index 0/1/2）。 */
+    detectedFingerCount?: 1 | 2 | 3 | null;
+    /** v3 可选：0 ~ 1（对应 0 ~ 800ms 锁定进度）。 */
+    confirmProgress?: number;
   };
   ownedUpgrades: Array<UpgradeCardOption & { count?: number }>;
 }
@@ -228,4 +240,19 @@ export interface GameConfigV2 extends GameConfig {
   comboDecayMs: number;           // 3500
   hitstopMs: { eliteKill: number; fistClear: number }; // 25 / 40
   upgradeHoverConfirmMs: number;  // 1200
+}
+
+export interface HudSnapshotV3 extends HudSnapshotV2 {
+  activeGesture: ActiveGesture;
+  ultCharging: boolean;
+  ultChargeHoldRatio: number; // 0~1（0.1 对应 250ms 可释放阈值，1.0 对应 2.5s 过载释放）
+  ultReadyToRelease: boolean; // 蓄力 >= 250ms 为 true
+  upgradeModal: {
+    open: boolean;
+    options: UpgradeCardOption[];
+    hoverIndex?: number | null;
+    hoverProgress?: number;
+    detectedFingerCount: 1 | 2 | 3 | null;
+    confirmProgress: number; // 0~1（对应 0~800ms 锁定进度）
+  };
 }

@@ -5,6 +5,7 @@ import type {
   GameConfigPatch,
   HudSnapshot,
   HudSnapshotV2,
+  HudSnapshotV3,
   InputModeOverride,
   InputSource,
   GesturePose,
@@ -18,8 +19,8 @@ export interface DebugDrawerProps {
   onModeOverrideChange: (mode: InputModeOverride) => void;
   onForceUltimate: () => void;
   onConfigPatch: (patch: GameConfigPatch) => void;
-  /** v2 可选：HUD 快照，用于展示 v2 状态摘要。 */
-  hud?: HudSnapshot | HudSnapshotV2;
+  /** v2/v3 可选：HUD 快照，用于展示 v2 / v3 状态摘要。 */
+  hud?: HudSnapshot | HudSnapshotV2 | HudSnapshotV3;
 }
 
 const FONT_STACK =
@@ -53,6 +54,22 @@ const STEP_LABEL: Record<string, string> = {
   cast: '2/3 捏合施法',
   clear: '3/3 握拳清屏',
   done: '已完成 / 未启用',
+};
+
+const ACTIVE_GESTURE_LABEL: Record<string, string> = {
+  none: '未识别',
+  palm: '张掌 · 走位',
+  pinch: '捏合 · 施法',
+  fist: '握拳 · 清屏',
+  pistol: '枪形 · 自动连发',
+  fist_charge: '握拳蓄力',
+  palm_release: '张掌释放',
+};
+
+const FINGER_LABEL: Record<string, string> = {
+  '1': '☝️ 比 1',
+  '2': '✌️ 比 2',
+  '3': '🤟/👌 比 3',
 };
 
 const MODE_OPTIONS: Array<{ value: InputModeOverride; label: string }> = [
@@ -270,7 +287,12 @@ export function DebugDrawer({
   const fistHoldTarget = Math.max(1, config.gesture.fistHoldDurationMs);
   const graceTarget = Math.max(1, config.gesture.trackingGraceMs);
   const hudV2 = hud as Partial<HudSnapshotV2> | undefined;
+  const hudV3 = hud as Partial<HudSnapshotV3> | undefined;
   const hasV2 = typeof hudV2?.tutorial !== 'undefined' && typeof hudV2?.combo === 'number';
+  const hasV3 =
+    typeof hudV3?.ultCharging === 'boolean' &&
+    typeof hudV3?.ultChargeHoldRatio === 'number' &&
+    typeof hudV3?.ultReadyToRelease === 'boolean';
 
   return (
     <aside style={drawerStyle} aria-label="调试面板">
@@ -286,7 +308,7 @@ export function DebugDrawer({
           <div style={{ fontSize: 13, fontWeight: 700, color: '#F0F9FF', letterSpacing: '0.06em' }}>
             调试面板
           </div>
-          <div style={{ fontSize: 10, color: C.cyan, letterSpacing: '0.14em' }}>DEBUG DRAWER · v2</div>
+          <div style={{ fontSize: 10, color: C.cyan, letterSpacing: '0.14em' }}>DEBUG DRAWER · v3</div>
         </div>
         <button
           type="button"
@@ -319,6 +341,49 @@ export function DebugDrawer({
             color={hudV2.boss?.active ? C.red : undefined}
           />
           <MetricRow label="强化卡数" value={String(hudV2.ownedUpgrades?.length ?? 0)} />
+        </div>
+      ) : null}
+
+      {hasV3 && hudV3 ? (
+        <div style={sectionStyle}>
+          <div style={sectionTitleStyle}>v3 状态摘要 / STATE</div>
+          <MetricRow
+            label="activeGesture"
+            value={`${ACTIVE_GESTURE_LABEL[hudV3.activeGesture ?? 'none'] ?? '—'} (${hudV3.activeGesture ?? 'none'})`}
+            highlight={hudV3.activeGesture !== 'none'}
+          />
+          <MetricRow
+            label="ultCharging"
+            value={hudV3.ultCharging ? 'true' : 'false'}
+            color={hudV3.ultCharging ? C.purple : undefined}
+          />
+          <RatioBar
+            label="ultChargeHoldRatio"
+            value={hudV3.ultChargeHoldRatio ?? 0}
+            threshold={0.1}
+            color={`linear-gradient(90deg, ${C.purple}, ${C.gold})`}
+          />
+          <MetricRow
+            label="ultReadyToRelease"
+            value={hudV3.ultReadyToRelease ? 'true' : 'false'}
+            color={hudV3.ultReadyToRelease ? C.gold : undefined}
+            highlight={Boolean(hudV3.ultReadyToRelease)}
+          />
+          <MetricRow
+            label="detectedFingerCount"
+            value={
+              hudV3.upgradeModal?.detectedFingerCount != null
+                ? `${FINGER_LABEL[String(hudV3.upgradeModal.detectedFingerCount)] ?? '—'} (${hudV3.upgradeModal.detectedFingerCount})`
+                : 'null'
+            }
+            color={hudV3.upgradeModal?.detectedFingerCount != null ? C.gold : undefined}
+          />
+          <RatioBar
+            label="confirmProgress"
+            value={hudV3.upgradeModal?.confirmProgress ?? 0}
+            threshold={1}
+            color={`linear-gradient(90deg, ${C.cyan}, ${C.gold})`}
+          />
         </div>
       ) : null}
 

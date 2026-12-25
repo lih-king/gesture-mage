@@ -177,7 +177,7 @@ export function castUltimate(world: World, cfg: GameConfigV2, force = false): bo
           life: 0.85,
           maxLife: 0.85,
           size: 3,
-          color: frostStacks > 0 ? '#a5f3fc' : '#ffd6fb',
+          color: frostStacks > 0 ? '#67e8f9' : '#00e5ff',
           attract: true,
         });
       }
@@ -306,10 +306,20 @@ export function resolveCombat(world: World, cfg: GameConfigV2, input: InputFrame
       if (!circlesHit(b.x, b.y, b.r, e.x, e.y, e.radius)) continue;
 
       if (b.hitIds) b.hitIds.push(e.id);
-      if (world.tutorial.active && world.tutorial.step === 'cast') {
+      if (world.tutorial.active && (world.tutorial.step === 'cast' || (world.tutorial.step === 'move' && world.tutorial.mode === 'gesture'))) {
         world.tutorial.castHits += 1;
       }
 
+      if (world.hitSparks.length < 36) {
+        world.hitSparks.push({
+          x: b.x,
+          y: b.y,
+          life: 0.16,
+          maxLife: 0.16,
+          color: b.golden ? '#facc15' : '#00e5ff',
+          size: b.golden ? 11 : 9,
+        });
+      }
       const dead = applyDamageToEnemy(world, cfg, e, b.dmg, b.x, b.y);
       world.ultCharge = Math.min(cfg.player.ultMaxCharge, world.ultCharge + cfg.player.chargePerHit);
       spawnBurst(world, b.x, b.y, 4, 160, 0.25, b.golden ? '#fde047' : '#9bf6ff', 2.5);

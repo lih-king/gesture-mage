@@ -65,6 +65,8 @@ export interface Enemy {
   orbitRadius?: number;
 }
 
+export type EnemyBulletKind = 'orb' | 'shard' | 'fireball';
+
 export interface Bullet {
   x: number;
   y: number;
@@ -78,6 +80,17 @@ export interface Bullet {
   grazed?: boolean;
   harmless?: boolean;
   tint?: string;
+  bulletKind?: EnemyBulletKind;
+  pierceStyle?: boolean;
+}
+
+export interface HitSpark {
+  x: number;
+  y: number;
+  life: number;
+  maxLife: number;
+  color: string;
+  size: number;
 }
 
 export type DropKind = 'energy' | 'frenzy' | 'shield';
@@ -138,6 +151,7 @@ export interface LightningArc {
 
 export interface TutorialState {
   active: boolean;
+  mode: 'gesture' | 'mouse_keyboard';
   step: TutorialStep;
   progress: number;
   movedDistPx: number;
@@ -153,6 +167,16 @@ export interface UpgradeModalState {
   options: UpgradeCardOption[];
   hoverIndex: number | null;
   hoverProgress: number;
+  detectedFingerCount: 1 | 2 | 3 | null;
+  confirmProgress: number;
+}
+
+export interface UpdateWorldExtras {
+  moveSpeedWeight?: number;
+  ultCharging?: boolean;
+  detectedFingerCount?: 1 | 2 | 3 | null;
+  upgradeConfirmProgress?: number;
+  upgradeConfirmedIndex?: 0 | 1 | 2 | null;
 }
 
 interface SpawnState {
@@ -210,6 +234,9 @@ export interface World {
   shockwaves: Shockwave[];
   floatingTexts: FloatingText[];
   lightningArcs: LightningArc[];
+  hitSparks: HitSpark[];
+  muzzleFlashMs: number;
+  muzzleAngle: number;
   basicCooldownMs: number;
   ultIntentLatch: boolean;
   shakeMs: number;
@@ -367,6 +394,9 @@ export function createWorld(width: number, height: number, cfg: GameConfigV2): W
     shockwaves: [],
     floatingTexts: [],
     lightningArcs: [],
+    hitSparks: [],
+    muzzleFlashMs: 0,
+    muzzleAngle: -Math.PI / 2,
     basicCooldownMs: 0,
     ultIntentLatch: false,
     shakeMs: 0,
@@ -383,6 +413,7 @@ export function createWorld(width: number, height: number, cfg: GameConfigV2): W
     elapsedSec: 0,
     tutorial: {
       active: false,
+      mode: 'mouse_keyboard',
       step: 'done',
       progress: 0,
       movedDistPx: 0,
@@ -397,6 +428,8 @@ export function createWorld(width: number, height: number, cfg: GameConfigV2): W
       options: [],
       hoverIndex: null,
       hoverProgress: 0,
+      detectedFingerCount: null,
+      confirmProgress: 0,
     },
     ownedUpgradeCounts: {},
     ownedUpgrades: [],
@@ -507,7 +540,7 @@ function spawnBoss(world: World, hpScale: number, speedScale: number): void {
     vy: 0,
     hp: maxHp,
     maxHp,
-    radius: 44,
+    radius: 48,
     pattern: 'ring',
     bulletSpeed: 215 * speedScale,
     fireInterval: Math.max(0.55, 0.95 / speedScale),
@@ -556,9 +589,40 @@ export function spawnBossShieldCrystals(world: World, boss: Enemy): void {
   }
 }
 
-function startTutorialMoveStep(world: World): void {
+function spawnTutorialCrystals(world: World): void {
+  world.enemies = [];
+  const positions = [
+    { x: world.width * 0.36, y: world.height * 0.28 },
+    { x: world.width * 0.64, y: world.height * 0.28 },
+  ];
+  for (const pos of positions) {
+    world.enemies.push({
+      id: world.nextEnemyId++,
+      type: 'floater',
+      role: 'dummy',
+      name: '训练魔晶',
+      x: pos.x,
+      y: pos.y,
+      vx: 0,
+      vy: 0,
+      hp: 30,
+      maxHp: 30,
+      radius: 22,
+      pattern: 'straight',
+      bulletSpeed: 0,
+      fireInterval: 999,
+      fireCd: 999,
+      angle: 0,
+      spin: 1.6,
+      flashMs: 0,
+    });
+  }
+}
+
+function startTutorialMoveStep(world: World, mode: 'gesture' | 'mouse_keyboard' = 'mouse_keyboard'): void {
   world.tutorial = {
     active: true,
+    mode,
     step: 'move',
     progress: 0,
     movedDistPx: 0,
@@ -571,6 +635,10 @@ function startTutorialMoveStep(world: World): void {
   world.enemies = [];
   world.enemyBullets = [];
   world.playerBullets = [];
+  if (mode === 'gesture') {
+    // v3 手势模式 2 步教学：第 1 步直接刷出 2 颗魔晶，枪形移动 + 自动连发击碎即进第 2 步
+    spawnTutorialCrystals(world);
+  }
 }
 
 function startTutorialCastStep(world: World): void {
@@ -667,6 +735,8 @@ export function openUpgradeModal(world: World): void {
     options: picked,
     hoverIndex: null,
     hoverProgress: 0,
+    detectedFingerCount: null,
+    confirmProgress: 0,
   };
 }
 
@@ -693,6 +763,8 @@ export function applyUpgradeSelection(world: World, upgradeId: string): boolean 
     options: [],
     hoverIndex: null,
     hoverProgress: 0,
+    detectedFingerCount: null,
+    confirmProgress: 0,
   };
   world.events.push({ type: 'upgrade' });
   pushFloatingText(world, world.player.x, world.player.y - 34, `获得强化 · ${card.title}`, '#facc15', 1.25, 1.2);
@@ -712,7 +784,7 @@ export function applyUpgradeSelection(world: World, upgradeId: string): boolean 
 export function resetRun(
   world: World,
   cfg: GameConfigV2,
-  opts: { replayTutorial?: boolean } = {},
+  opts: { replayTutorial?: boolean; inputMode?: 'gesture' | 'mouse_keyboard' } = {},
 ): void {
   world.phase = 'playing';
   world.player.x = world.width * 0.5;
@@ -739,6 +811,9 @@ export function resetRun(
   world.shockwaves = [];
   world.floatingTexts = [];
   world.lightningArcs = [];
+  world.hitSparks = [];
+  world.muzzleFlashMs = 0;
+  world.muzzleAngle = -Math.PI / 2;
   world.basicCooldownMs = 0;
   world.ultIntentLatch = false;
   world.shakeMs = 0;
@@ -749,7 +824,7 @@ export function resetRun(
   world.intermissionSec = 0;
   world.inIntermission = false;
   world.bossSpawnedThisWave = false;
-  world.upgradeModal = { open: false, options: [], hoverIndex: null, hoverProgress: 0 };
+  world.upgradeModal = { open: false, options: [], hoverIndex: null, hoverProgress: 0, detectedFingerCount: null, confirmProgress: 0 };
   world.ownedUpgradeCounts = {};
   world.ownedUpgrades = [];
   world.events = [];
@@ -757,11 +832,13 @@ export function resetRun(
   const shouldRunTutorial =
     opts.replayTutorial === true || (!cfg.skipTutorialByDefault && !hasCompletedTutorialBefore());
 
+  const tutorialMode = opts.inputMode ?? 'mouse_keyboard';
   if (shouldRunTutorial) {
-    startTutorialMoveStep(world);
+    startTutorialMoveStep(world, tutorialMode);
   } else {
     world.tutorial = {
       active: false,
+      mode: tutorialMode,
       step: 'done',
       progress: 1,
       movedDistPx: 0,
@@ -792,7 +869,7 @@ function spawnEnemy(world: World, s: SpawnState): void {
       vy: 140,
       hp: s.enemyHp,
       maxHp: s.enemyHp,
-      radius: 19,
+      radius: 25,
       pattern: 'aimed',
       bulletSpeed: s.bulletSpeedPxPerSec,
       fireInterval: s.fireIntervalSec,
@@ -819,7 +896,7 @@ function spawnEnemy(world: World, s: SpawnState): void {
     vy: isSpinner ? 38 + Math.random() * 18 : 50 + Math.random() * 25,
     hp: s.enemyHp,
     maxHp: s.enemyHp,
-    radius: isSpinner ? 22 : 16,
+    radius: isSpinner ? 25 : 18,
     pattern: s.bulletPattern,
     bulletSpeed: s.bulletSpeedPxPerSec,
     fireInterval: s.fireIntervalSec,
@@ -833,8 +910,8 @@ function spawnEnemy(world: World, s: SpawnState): void {
 function fireEnemyBullet(world: World, e: Enemy): void {
   const spd = e.bulletSpeed;
   const p = world.player;
-  const push = (vx: number, vy: number, r = 5, dmg = 10, tint?: string): void => {
-    world.enemyBullets.push({ x: e.x, y: e.y, vx, vy, r, dmg, tint });
+  const push = (vx: number, vy: number, r = 5.5, dmg = 10, tint?: string, bulletKind: EnemyBulletKind = 'orb'): void => {
+    world.enemyBullets.push({ x: e.x, y: e.y, vx, vy, r, dmg, tint, bulletKind });
   };
 
   if (e.role === 'boss') {
@@ -848,14 +925,14 @@ function fireEnemyBullet(world: World, e: Enemy): void {
       const arms = 6;
       for (let i = 0; i < arms; i += 1) {
         const a = baseAngle + (i / arms) * Math.PI * 2;
-        push(Math.cos(a) * spd, Math.sin(a) * spd, 6, 12, '#f472b6');
+        push(Math.cos(a) * spd, Math.sin(a) * spd, 6, 12, '#ff2a5f', 'orb');
       }
       e.bossSpiralAngle = baseAngle + 0.34;
       if (toggle === 2) {
         const aim = Math.atan2(p.y - e.y, p.x - e.x);
         for (let k = -1; k <= 1; k += 1) {
           const a = aim + k * 0.16;
-          push(Math.cos(a) * spd * 1.15, Math.sin(a) * spd * 1.15, 6, 12, '#fb7185');
+          push(Math.cos(a) * spd * 1.15, Math.sin(a) * spd * 1.15, 6, 12, '#ffb800', 'fireball');
         }
       }
     } else {
@@ -864,14 +941,14 @@ function fireEnemyBullet(world: World, e: Enemy): void {
         const count = 16;
         for (let i = 0; i < count; i += 1) {
           const a = baseAngle + (i / count) * Math.PI * 2;
-          push(Math.cos(a) * spd * 0.92, Math.sin(a) * spd * 0.92, 6, 14, '#c084fc');
+          push(Math.cos(a) * spd * 0.92, Math.sin(a) * spd * 0.92, 6, 14, '#ff00cc', 'shard');
         }
         e.bossSpiralAngle = baseAngle + 0.22;
       } else {
         const arms = 8;
         for (let i = 0; i < arms; i += 1) {
           const a = baseAngle + (i / arms) * Math.PI * 2;
-          push(Math.cos(a) * spd * 1.08, Math.sin(a) * spd * 1.08, 5.5, 13, '#f43f5e');
+          push(Math.cos(a) * spd * 1.08, Math.sin(a) * spd * 1.08, 6, 13, '#ffb800', 'fireball');
         }
         e.bossSpiralAngle = baseAngle - 0.28;
       }
@@ -880,21 +957,21 @@ function fireEnemyBullet(world: World, e: Enemy): void {
   }
 
   if (e.pattern === 'straight') {
-    push(0, spd);
+    push(0, spd, 5.5, 10, '#ff2a5f', 'orb');
   } else if (e.pattern === 'aimed') {
     const a = Math.atan2(p.y - e.y, p.x - e.x);
-    push(Math.cos(a) * spd, Math.sin(a) * spd);
+    push(Math.cos(a) * spd, Math.sin(a) * spd, 6, 10, '#ff00cc', 'shard');
   } else if (e.pattern === 'fan') {
     const a0 = Math.atan2(p.y - e.y, p.x - e.x);
     for (let k = -2; k <= 2; k += 1) {
       const a = a0 + k * 0.2;
-      push(Math.cos(a) * spd, Math.sin(a) * spd);
+      push(Math.cos(a) * spd, Math.sin(a) * spd, 6, 10, '#ffb800', 'fireball');
     }
   } else {
     const count = 10;
     for (let k = 0; k < count; k += 1) {
       const a = e.angle + (k / count) * Math.PI * 2;
-      push(Math.cos(a) * spd, Math.sin(a) * spd);
+      push(Math.cos(a) * spd, Math.sin(a) * spd, 5.5, 10, '#ff2a5f', 'orb');
     }
   }
 }
@@ -938,6 +1015,7 @@ function firePlayerBasic(world: World, cfg: GameConfigV2): void {
       pierceLeft: pierceStacks,
       hitIds: [],
       golden: overdriveActive || frenzyActive,
+      pierceStyle: pierceStacks > 0,
     });
   }
 
@@ -945,6 +1023,8 @@ function firePlayerBasic(world: World, cfg: GameConfigV2): void {
   if (overdriveActive) cooldown /= 1.35;
   if (frenzyActive) cooldown /= 1.45;
   world.basicCooldownMs = Math.max(55, cooldown);
+  world.muzzleFlashMs = 85;
+  world.muzzleAngle = baseAngle;
   world.events.push({ type: 'shoot', overdrive: overdriveActive });
 }
 
@@ -953,19 +1033,32 @@ function updateTutorial(world: World, cfg: GameConfigV2, rawDt: number, prevX: n
   if (!tut.active) return;
 
   if (tut.step === 'move') {
-    const distMoved = Math.hypot(world.player.x - prevX, world.player.y - prevY);
-    tut.movedDistPx += distMoved;
-    const distToBeacon = Math.hypot(world.player.x - tut.targetX, world.player.y - tut.targetY);
-    const byDistance = clamp(tut.movedDistPx / 200, 0, 1);
-    const byBeacon = distToBeacon < 58 ? 1 : clamp(1 - (distToBeacon - 58) / 240, 0, 0.85);
-    tut.progress = Math.max(tut.progress, byDistance, byBeacon);
+    if (tut.mode === 'gesture') {
+      // v3 手势 2 步教学第 1 步：枪形走位 + 自动连发击碎 2 颗魔晶 -> 直接进入第 2 步清屏教学
+      const remainingDummies = world.enemies.filter((e) => e.role === 'dummy').length;
+      tut.castKills = Math.max(tut.castKills, 2 - remainingDummies);
+      tut.progress = clamp((tut.castKills * 2 + Math.min(2, tut.castHits * 0.4)) / 4, 0, 1);
+      if (remainingDummies === 0) {
+        tut.progress = 1;
+        world.events.push({ type: 'tutorialStep' });
+        pushFloatingText(world, world.player.x, world.player.y - 32, '枪形连发掌握！', '#00e5ff', 1.2, 0.9);
+        startTutorialClearStep(world, cfg);
+      }
+    } else {
+      const distMoved = Math.hypot(world.player.x - prevX, world.player.y - prevY);
+      tut.movedDistPx += distMoved;
+      const distToBeacon = Math.hypot(world.player.x - tut.targetX, world.player.y - tut.targetY);
+      const byDistance = clamp(tut.movedDistPx / 200, 0, 1);
+      const byBeacon = distToBeacon < 58 ? 1 : clamp(1 - (distToBeacon - 58) / 240, 0, 0.85);
+      tut.progress = Math.max(tut.progress, byDistance, byBeacon);
 
-    if (tut.progress >= 1 || distToBeacon < 52) {
-      tut.progress = 1;
-      world.events.push({ type: 'tutorialStep' });
-      spawnBurst(world, tut.targetX, tut.targetY, 20, 260, 0.5, '#38bdf8', 3.5);
-      pushFloatingText(world, world.player.x, world.player.y - 32, '走位掌握！', '#38bdf8', 1.2, 0.9);
-      startTutorialCastStep(world);
+      if (tut.progress >= 1 || distToBeacon < 52) {
+        tut.progress = 1;
+        world.events.push({ type: 'tutorialStep' });
+        spawnBurst(world, tut.targetX, tut.targetY, 20, 260, 0.5, '#38bdf8', 3.5);
+        pushFloatingText(world, world.player.x, world.player.y - 32, '走位掌握！', '#38bdf8', 1.2, 0.9);
+        startTutorialCastStep(world);
+      }
     }
   } else if (tut.step === 'cast') {
     const remainingDummies = world.enemies.filter((e) => e.role === 'dummy').length;
@@ -993,7 +1086,7 @@ function updateTutorial(world: World, cfg: GameConfigV2, rawDt: number, prevX: n
   }
 }
 
-function updateUpgradeModalHover(world: World, cfg: GameConfigV2, input: InputFrame, rawDt: number): void {
+export function updateUpgradeModalHover(world: World, cfg: GameConfigV2, input: InputFrame, rawDt: number): void {
   const modal = world.upgradeModal;
   if (!modal.open || modal.options.length === 0) return;
 
@@ -1026,18 +1119,32 @@ function updateUpgradeModalHover(world: World, cfg: GameConfigV2, input: InputFr
   }
 }
 
-export function updateWorld(world: World, cfg: GameConfigV2, input: InputFrame, rawDt: number): void {
-  world.elapsedSec += rawDt;
-  if (world.phase !== 'playing') {
-    updateParticles(world, rawDt);
+export function updateWorld(
+  world: World,
+  cfg: GameConfigV2,
+  input: InputFrame,
+  rawDt: number,
+  extras?: UpdateWorldExtras,
+): void {
+  // v3 肉鸽选卡界面：世界逻辑完全暂停（dt = 0），仅响应 1/2/3 指手势确认（键盘 1/2/3 与鼠标点击由桥接处理）
+  if (world.phase === 'playing' && world.upgradeModal.open) {
+    const modal = world.upgradeModal;
+    const fingerCount = extras?.detectedFingerCount ?? null;
+    const confirmProgress = extras?.upgradeConfirmProgress ?? 0;
+    modal.detectedFingerCount = fingerCount;
+    modal.confirmProgress = confirmProgress;
+    modal.hoverIndex = fingerCount !== null ? fingerCount - 1 : null;
+    modal.hoverProgress = confirmProgress;
+    const confirmedIdx = extras?.upgradeConfirmedIndex ?? null;
+    if (confirmedIdx !== null && modal.options[confirmedIdx]) {
+      applyUpgradeSelection(world, modal.options[confirmedIdx].id);
+    }
     return;
   }
 
-  // 肉鸽选卡界面：0.1x 慢动作 + 手势悬停 1.2s 自动确认
-  if (world.upgradeModal.open) {
-    updateUpgradeModalHover(world, cfg, input, rawDt);
-    const slowDt = rawDt * 0.1;
-    updateParticles(world, slowDt);
+  world.elapsedSec += rawDt;
+  if (world.phase !== 'playing') {
+    updateParticles(world, rawDt);
     return;
   }
 
@@ -1059,6 +1166,22 @@ export function updateWorld(world: World, cfg: GameConfigV2, input: InputFrame, 
   // 计时器衰减
   world.shakeMs = Math.max(0, world.shakeMs - dt * 1000);
   world.basicCooldownMs = Math.max(0, world.basicCooldownMs - dt * 1000);
+  world.muzzleFlashMs = Math.max(0, world.muzzleFlashMs - dt * 1000);
+  if (extras?.ultCharging && world.particles.length < 240) {
+    const ang = Math.random() * Math.PI * 2;
+    const dist = 54 + Math.random() * 34;
+    world.particles.push({
+      x: p.x + Math.cos(ang) * dist,
+      y: p.y + Math.sin(ang) * dist,
+      vx: -Math.cos(ang) * 40,
+      vy: -Math.sin(ang) * 40,
+      life: 0.36,
+      maxLife: 0.36,
+      size: 2.6,
+      color: '#facc15',
+      attract: true,
+    });
+  }
   p.invulnSec = Math.max(0, p.invulnSec - dt);
   p.flashMs = Math.max(0, p.flashMs - dt * 1000);
   world.frenzySec = Math.max(0, world.frenzySec - dt);
@@ -1077,17 +1200,21 @@ export function updateWorld(world: World, cfg: GameConfigV2, input: InputFrame, 
   const passiveRate = Math.max(cfg.player.chargePerSec, cfg.player.ultMaxCharge / baseCdSec);
   world.ultCharge = Math.min(cfg.player.ultMaxCharge, world.ultCharge + passiveRate * dt);
 
-  // 玩家走位
+  // 玩家走位（v3：大招蓄力期间移速权重降为 0.25）
   if (!input.holdPosition) {
     const tx = clamp(input.aimNormX * W, 16, W - 16);
     const ty = clamp(input.aimNormY * H, 16, H - 16);
-    const k = 1 - Math.exp(-cfg.player.moveLerpSpeed * dt);
+    const speedWeight = extras?.moveSpeedWeight ?? 1;
+    const k = 1 - Math.exp(-cfg.player.moveLerpSpeed * speedWeight * dt);
     p.x += (tx - p.x) * k;
     p.y += (ty - p.y) * k;
   }
 
-  // 玩家普攻（教学 move 阶段不自动开火，cast/clear 及正式战斗允许开火）
-  const canCast = !world.tutorial.active || world.tutorial.step !== 'move';
+  // 玩家普攻（键鼠教学 move 阶段不开火；手势 2 步教学 move 阶段即允许枪形自动连发）
+  const canCast =
+    !world.tutorial.active ||
+    world.tutorial.step !== 'move' ||
+    world.tutorial.mode === 'gesture';
   if (canCast && input.basicAttackIntent && !input.isTrackingGrace && world.basicCooldownMs <= 0) {
     firePlayerBasic(world, cfg);
   }
@@ -1403,6 +1530,11 @@ export function updateParticles(world: World, dt: number): void {
     arc.life -= dt;
   }
   world.lightningArcs = world.lightningArcs.filter((arc) => arc.life > 0);
+
+  for (const sp of world.hitSparks) {
+    sp.life -= dt;
+  }
+  world.hitSparks = world.hitSparks.filter((sp) => sp.life > 0);
 }
 
 export function waveRemainingSec(world: World): number {

@@ -11,9 +11,11 @@ import type {
   GameConfigPatch,
   GameConfigV2,
   GameEngineBridge,
+  ActiveGesture,
   GesturePose,
   HudSnapshot,
   HudSnapshotV2,
+  HudSnapshotV3,
   InputFrame,
   InputModeOverride,
   InputSource,
@@ -63,16 +65,13 @@ function applyPatch(cfg: GameConfigV2, patch: GameConfigPatch): void {
   if (patch.feedback) Object.assign(cfg.feedback, patch.feedback);
 }
 
-function mapActiveGesture(pose: GesturePose, input: InputFrame | null): 'none' | 'palm' | 'pinch' | 'fist' {
+function mapActiveGesture(gesture: GestureState, input: InputFrame | null): ActiveGesture {
   if (input && input.source !== 'gesture') {
     if (input.ultimateIntent) return 'fist';
     if (input.basicAttackIntent) return 'pinch';
     return 'palm';
   }
-  if (pose === 'open_palm') return 'palm';
-  if (pose === 'pinch') return 'pinch';
-  if (pose === 'fist') return 'fist';
-  return 'none';
+  return gesture.activeGesture;
 }
 
 class GestureMageEngine implements GameEngineBridge {
@@ -106,7 +105,7 @@ class GestureMageEngine implements GameEngineBridge {
   private fpsAccum = 0;
   private lastDtMs = 16.67;
 
-  private readonly subscribers = new Set<(hud: HudSnapshot | HudSnapshotV2) => void>();
+  private readonly subscribers = new Set<(hud: HudSnapshot | HudSnapshotV2 | HudSnapshotV3) => void>();
   private lastNotifyMs = 0;
 
   constructor(options: GameEngineBridgeOptions = {}) {
@@ -122,7 +121,7 @@ class GestureMageEngine implements GameEngineBridge {
     const now = performance.now();
     if (!force && now - this.lastNotifyMs < 33) return;
     this.lastNotifyMs = now;
-    const snap = this.getHudSnapshotV2();
+    const snap = this.getHudSnapshotV3();
     for (const cb of this.subscribers) {
       try {
         cb(snap);
@@ -274,7 +273,7 @@ class GestureMageEngine implements GameEngineBridge {
   private beginRun(opts?: { replayTutorial?: boolean }): void {
     this.filter.reset();
     this.gesture = { ...EMPTY_GESTURE };
-    resetRun(this.world, this.cfg, opts);
+    resetRun(this.world, this.cfg, { ...opts, inputMode: this.startMode === 'gesture' ? 'gesture' : 'mouse_keyboard' });
     this.input.syncPointerTo(this.world.player.x / this.world.width, this.world.player.y / this.world.height);
     this.lastFrameMs = performance.now();
     this.notifySubscribers(true);
@@ -323,9 +322,9 @@ class GestureMageEngine implements GameEngineBridge {
     return this.sound.getMuted();
   }
 
-  subscribe(listener: (hud: HudSnapshot | HudSnapshotV2) => void): () => void {
+  subscribe(listener: (hud: HudSnapshot | HudSnapshotV2 | HudSnapshotV3) => void): () => void {
     this.subscribers.add(listener);
-    listener(this.getHudSnapshotV2());
+    listener(this.getHudSnapshotV3());
     return () => {
       this.subscribers.delete(listener);
     };
@@ -352,17 +351,21 @@ class GestureMageEngine implements GameEngineBridge {
   }
 
   getHudSnapshot(): HudSnapshot {
-    return this.getHudSnapshotV2();
+    return this.getHudSnapshotV3();
   }
 
   getHudSnapshotV2(): HudSnapshotV2 {
+    return this.getHudSnapshotV3();
+  }
+
+  getHudSnapshotV3(): HudSnapshotV3 {
     const w = this.world;
     const activeSource = this.lastInput?.source ?? this.preferredSource;
     const isGesture = activeSource === 'gesture';
     let gestureConfidence = 1;
     if (isGesture) {
       if (this.gesture.isHandTracked) {
-        gestureConfidence = 1;
+        gestureConfidence = this.gesture.confidence || 1;
       } else if (this.gesture.isTrackingGrace) {
         gestureConfidence = Math.max(
           0,
@@ -394,7 +397,10 @@ class GestureMageEngine implements GameEngineBridge {
       cameraError: this.cameraError,
       // v2 字段
       inputMode: isGesture ? 'gesture' : 'mouse_keyboard',
-      activeGesture: mapActiveGesture(this.gesture.gesturePose, this.lastInput),
+      activeGesture: mapActiveGesture(this.gesture, this.lastInput),
+      ultCharging: isGesture ? this.gesture.ultCharging : false,
+      ultChargeHoldRatio: isGesture ? this.gesture.ultChargeHoldRatio : 0,
+      ultReadyToRelease: isGesture ? this.gesture.ultReadyToRelease : false,
       gestureConfidence,
       tutorial: {
         active: w.tutorial.active,
@@ -416,6 +422,8 @@ class GestureMageEngine implements GameEngineBridge {
         options: w.upgradeModal.options,
         hoverIndex: w.upgradeModal.hoverIndex,
         hoverProgress: w.upgradeModal.hoverProgress,
+        detectedFingerCount: w.upgradeModal.detectedFingerCount,
+        confirmProgress: w.upgradeModal.confirmProgress,
       },
       ownedUpgrades: w.ownedUpgrades,
     };
@@ -516,26 +524,44 @@ class GestureMageEngine implements GameEngineBridge {
       this.fpsAccum = 0;
     }
 
-    // 手势推理
+    const ultEnergyFull = this.world.ultCharge >= this.cfg.player.ultMaxCharge;
+    const upgradeModalOpen = this.world.phase === 'playing' && this.world.upgradeModal.open;
+
+    // 手势推理（3D worldLandmarks + 右手优先 + 滑窗投票状态机）
     if (this.video && this.tracker.ready && this.cameraReady) {
       const res = this.tracker.detect(this.video, now);
-      if (res.fresh || !res.detected) {
-        this.gesture = this.filter.update(res.detected ? res.landmarks : null, now);
-      } else {
-        this.gesture = this.filter.update(res.landmarks, now);
-      }
+      this.gesture = this.filter.update(
+        res.detected ? res.landmarks : null,
+        now,
+        res.detected ? res.worldLandmarks : null,
+        {
+          ultEnergyFull,
+          upgradeModalOpen,
+          confidence: res.confidence,
+        },
+      );
     } else if (this.input.gestureEnabled) {
-      this.gesture = this.filter.update(null, now);
+      this.gesture = this.filter.update(null, now, null, { ultEnergyFull, upgradeModalOpen, confidence: 0 });
     }
 
     const input = this.input.getFrame(this.gesture, now, dt);
     this.lastInput = input;
 
+    const worldExtras = {
+      moveSpeedWeight: input.source === 'gesture' ? this.gesture.moveSpeedWeight : 1,
+      ultCharging: input.source === 'gesture' ? this.gesture.ultCharging : false,
+      detectedFingerCount: this.gesture.detectedFingerCount,
+      upgradeConfirmProgress: this.gesture.upgradeConfirmProgress,
+      upgradeConfirmedIndex: this.gesture.upgradeConfirmedIndex,
+    };
+
     if (this.world.phase === 'playing') {
-      updateWorld(this.world, this.cfg, input, dt);
-      resolveCombat(this.world, this.cfg, input);
+      updateWorld(this.world, this.cfg, input, dt, worldExtras);
+      if (!this.world.upgradeModal.open) {
+        resolveCombat(this.world, this.cfg, input);
+      }
     } else {
-      updateWorld(this.world, this.cfg, input, dt);
+      updateWorld(this.world, this.cfg, input, dt, worldExtras);
     }
     this.flushEvents();
     this.notifySubscribers(false);
@@ -550,6 +576,10 @@ class GestureMageEngine implements GameEngineBridge {
           fistHoldMs: this.gesture.fistHoldMs,
           fistHoldTargetMs: this.cfg.gesture.fistHoldDurationMs,
           ultReady: this.world.ultCharge >= this.cfg.player.ultMaxCharge,
+          activeGesture: this.gesture.activeGesture,
+          ultCharging: input.source === 'gesture' ? this.gesture.ultCharging : false,
+          ultChargeHoldRatio: input.source === 'gesture' ? this.gesture.ultChargeHoldRatio : 0,
+          ultReadyToRelease: input.source === 'gesture' ? this.gesture.ultReadyToRelease : false,
         },
         this.dpr,
       );

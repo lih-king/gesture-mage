@@ -1,13 +1,20 @@
 /**
- * 手势滤波与状态机：
- * - palmSize（手腕 0 → 中指根 9）尺度归一化，消除远近误差
- * - 掌心锚点 EMA 平滑 + 水平镜像 + 安全边距
- * - 捏合双阈值迟滞（0.28 进入 / 0.40 退出）
- * - 握拳迟滞（curl < 0.52 进入 / > 0.65 退出）+ 150ms 蓄力，握拳优先于捏合
- * - 丢帧保护：260ms 内保位停火；320ms 内保持原位；重新捕获后 140ms 停火
+ * 手势滤波与状态机（v3）：
+ * - 坐标：掌心锚点 mid(LM[0], LM[9]) 经 One-Euro Filter 自适应滤波，映射中心 45%×45% 舒适区到全屏
+ * - 手指伸直：优先用 3D worldLandmarks 关节夹角 + 掌长归一化（带双阈值迟滞），2D 自动兜底
+ * - 时序防抖：4 帧滑动窗口多数投票，消除临界过渡帧闪烁
+ * - 战斗状态机：IDLE ⇄ AIM_FIRE（右手枪形/单食指自动连发）→ ULT_CHARGING（满能握拳 100ms 蓄力，移速降为 0.25）→ ULT_RELEASE（≥250ms 张掌瞬放 / 2.5s 自动过载释放）
+ * - 防卡死：蓄力中切回枪形 200ms 取消且保留能量；丢手 >300ms 安全取消且保留能量
+ * - 全暂停选卡：忽略大拇指，识别 1=[1,0,0,0]、2=[1,1,0,0]、3=[1,1,1,0]或[0,1,1,1]（兼容中式比3），保持 800ms 确认（容忍 120ms 抖动）
  */
-import type { GameConfig, GesturePose } from '../types/game';
+import type { ActiveGestureV3, GameConfig, GesturePose } from '../types/game';
 import type { Landmark2D } from './handTracker';
+
+export interface GestureFilterOptions {
+  ultEnergyFull?: boolean;
+  upgradeModalOpen?: boolean;
+  confidence?: number;
+}
 
 export interface GestureState {
   isHandTracked: boolean;
@@ -24,28 +31,138 @@ export interface GestureState {
   basicAttack: boolean;
   ultimate: boolean;
   lostFrameElapsedMs: number;
+  // ---------- v3 新增字段 ----------
+  activeGesture: ActiveGestureV3;
+  ultCharging: boolean;
+  ultChargeHoldRatio: number; // 0 ~ 1（0.1 = 250ms 可释放，1.0 = 2.5s 过载）
+  ultReadyToRelease: boolean;
+  moveSpeedWeight: number; // 正常 1.0，蓄力 0.25
+  confidence: number;
+  detectedFingerCount: 1 | 2 | 3 | null;
+  upgradeConfirmProgress: number; // 0 ~ 1（0 ~ 800ms）
+  upgradeConfirmedIndex: 0 | 1 | 2 | null;
 }
+
+type RawCombatClass = 'pistol' | 'fist' | 'open_palm' | 'other';
+type CombatPhase = 'IDLE' | 'AIM_FIRE' | 'ULT_CHARGING';
 
 const WRIST = 0;
 const THUMB_TIP = 4;
 const INDEX_TIP = 8;
 const MIDDLE_MCP = 9;
-const FINGER_TIPS = [8, 12, 16, 20];
-const PALM_POINTS = [0, 5, 9, 13, 17];
+const PINKY_TIP = 20;
+const FINGER_TIPS = [8, 12, 16, 20] as const;
+const FINGER_JOINTS: ReadonlyArray<readonly [number, number, number]> = [
+  [5, 6, 8],   // index: MCP, PIP, TIP
+  [9, 10, 12], // middle
+  [13, 14, 16], // ring
+  [17, 18, 20], // pinky
+];
 
-const dist = (a: Landmark2D, b: Landmark2D): number => Math.hypot(a.x - b.x, a.y - b.y);
+const COMFORT_MIN = 0.275; // 中心 45% 舒适区：[0.275, 0.725]
+const COMFORT_SPAN = 0.45;
+
+const FIST_ENTER_HOLD_MS = 100;
+const ULT_READY_HOLD_MS = 250;
+const ULT_OVERLOAD_MS = 2500;
+const ULT_CANCEL_PISTOL_MS = 200;
+const ULT_LOST_CANCEL_MS = 300;
+const PALM_RELEASE_FEEDBACK_MS = 240;
+
+const UPGRADE_CONFIRM_MS = 800;
+const UPGRADE_JITTER_TOLERANCE_MS = 120;
+const VOTE_WINDOW_SIZE = 5;
+const VOTE_CONSENSUS_MIN = 4;
+
+const dist2 = (a: Landmark2D, b: Landmark2D): number => Math.hypot(a.x - b.x, a.y - b.y);
+const dist3 = (a: Landmark2D, b: Landmark2D): number => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
 const clamp = (v: number, lo: number, hi: number): number => Math.max(lo, Math.min(hi, v));
+
+/** 标准 One-Euro Filter（一维自适应低通滤波器）：慢移强平滑、快移低延迟。 */
+class OneEuroFilter1D {
+  private xPrev: number | null = null;
+  private dxPrev = 0;
+
+  constructor(
+    private readonly minCutoff = 1.6,
+    private readonly beta = 0.045,
+    private readonly dCutoff = 1.0,
+  ) {}
+
+  reset(): void {
+    this.xPrev = null;
+    this.dxPrev = 0;
+  }
+
+  private alpha(cutoff: number, dtSec: number): number {
+    const tau = 1 / (2 * Math.PI * cutoff);
+    return 1 / (1 + tau / Math.max(dtSec, 1e-3));
+  }
+
+  filter(x: number, dtSec: number): number {
+    if (this.xPrev === null) {
+      this.xPrev = x;
+      this.dxPrev = 0;
+      return x;
+    }
+    const dt = Math.max(dtSec, 1 / 240);
+    const dx = (x - this.xPrev) / dt;
+    const aD = this.alpha(this.dCutoff, dt);
+    const dxHat = aD * dx + (1 - aD) * this.dxPrev;
+    const cutoff = this.minCutoff + this.beta * Math.abs(dxHat);
+    const aX = this.alpha(cutoff, dt);
+    const xHat = aX * x + (1 - aX) * this.xPrev;
+    this.xPrev = xHat;
+    this.dxPrev = dxHat;
+    return xHat;
+  }
+}
+
+function consensusVote<T>(window: T[], current: T): T {
+  if (window.length === 0) return current;
+  const counts = new Map<T, number>();
+  let best = current;
+  let bestCount = 0;
+  for (const item of window) {
+    const next = (counts.get(item) ?? 0) + 1;
+    counts.set(item, next);
+    if (next > bestCount) {
+      bestCount = next;
+      best = item;
+    }
+  }
+  // 5 帧滑窗中 >= 4/5 才切换候选态，未达共识时保持上一帧稳定态
+  const needed = window.length >= VOTE_WINDOW_SIZE ? VOTE_CONSENSUS_MIN : Math.ceil(window.length * 0.75);
+  return bestCount >= needed ? best : current;
+}
 
 export class GestureFilter {
   private cfg: GameConfig;
   private aimX = 0.5;
-  private aimY = 0.5;
+  private aimY = 0.72;
+  private readonly filterX = new OneEuroFilter1D(1.6, 0.045, 1.0);
+  private readonly filterY = new OneEuroFilter1D(1.6, 0.045, 1.0);
+
   private pinchRatio: number | null = null;
   private fistCurlRatio: number | null = null;
-  private pinchActive = false;
-  private fistActive = false;
-  private fistHoldMs = 0;
-  private ultFiredForThisFist = false;
+  private fingerExtended: [boolean, boolean, boolean, boolean] = [false, false, false, false];
+  private poseWindow: RawCombatClass[] = [];
+  private lastVotedPose: RawCombatClass = 'other';
+  private fingerCountWindow: Array<1 | 2 | 3 | null> = [];
+  private lastVotedFingerCount: 1 | 2 | 3 | null = null;
+
+  private combatPhase: CombatPhase = 'IDLE';
+  private fistCandidateMs = 0;
+  private ultChargeHoldMs = 0;
+  private pistolCancelMs = 0;
+  private palmReleaseFeedbackUntilMs = 0;
+
+  // 选卡读条状态
+  private lockedFingerCount: 1 | 2 | 3 | null = null;
+  private upgradeHoldMs = 0;
+  private upgradeJitterMs = 0;
+  private upgradeConsumedForCount = false;
+
   private tracked = false;
   private everSeen = false;
   private lostStartMs = 0;
@@ -62,13 +179,22 @@ export class GestureFilter {
 
   reset(): void {
     this.aimX = 0.5;
-    this.aimY = 0.5;
+    this.aimY = 0.72;
+    this.filterX.reset();
+    this.filterY.reset();
     this.pinchRatio = null;
     this.fistCurlRatio = null;
-    this.pinchActive = false;
-    this.fistActive = false;
-    this.fistHoldMs = 0;
-    this.ultFiredForThisFist = false;
+    this.fingerExtended = [false, false, false, false];
+    this.poseWindow = [];
+    this.lastVotedPose = 'other';
+    this.fingerCountWindow = [];
+    this.lastVotedFingerCount = null;
+    this.combatPhase = 'IDLE';
+    this.fistCandidateMs = 0;
+    this.ultChargeHoldMs = 0;
+    this.pistolCancelMs = 0;
+    this.palmReleaseFeedbackUntilMs = 0;
+    this.resetUpgradeSelection();
     this.tracked = false;
     this.everSeen = false;
     this.lostStartMs = 0;
@@ -76,43 +202,103 @@ export class GestureFilter {
     this.lastUpdateMs = 0;
   }
 
-  computePalmSize(lm: Landmark2D[]): number {
-    return Math.max(dist(lm[WRIST], lm[MIDDLE_MCP]), 1e-3);
+  private resetUpgradeSelection(): void {
+    this.lockedFingerCount = null;
+    this.upgradeHoldMs = 0;
+    this.upgradeJitterMs = 0;
+    this.upgradeConsumedForCount = false;
+    this.fingerCountWindow = [];
+    this.lastVotedFingerCount = null;
   }
 
-  computePinchRatio(lm: Landmark2D[], palm: number): number {
-    return dist(lm[THUMB_TIP], lm[INDEX_TIP]) / palm;
-  }
-
-  computePalmCenter(lm: Landmark2D[]): Landmark2D {
-    let x = 0;
-    let y = 0;
-    let z = 0;
-    for (const i of PALM_POINTS) {
-      x += lm[i].x;
-      y += lm[i].y;
-      z += lm[i].z;
-    }
-    return { x: x / PALM_POINTS.length, y: y / PALM_POINTS.length, z: z / PALM_POINTS.length };
-  }
-
-  /** 四指指尖到掌心中心的平均距离 / palmSize，越小越接近握拳。 */
-  computeFistCurl(lm: Landmark2D[], palm: number, palmCenter?: Landmark2D): number {
-    const center = palmCenter ?? this.computePalmCenter(lm);
-    let sum = 0;
-    for (const i of FINGER_TIPS) sum += dist(lm[i], center);
-    return sum / FINGER_TIPS.length / palm;
+  private computePalmLen(lm: Landmark2D[], use3D: boolean): number {
+    const d = use3D ? dist3(lm[WRIST], lm[MIDDLE_MCP]) : dist2(lm[WRIST], lm[MIDDLE_MCP]);
+    return Math.max(d, 1e-4);
   }
 
   /**
-   * @param landmarks 最新 21 点；未检测到手时传 null
-   * @param nowMs 当前时间
+   * 3D worldLandmarks 优先的旋转不变手指伸直判定（带进出双阈值迟滞）。
+   * 3D 不可用时无缝回退到 2D 掌长距离比（tip 到手腕 > pip 到手腕 * 1.15）。
    */
-  update(landmarks: Landmark2D[] | null, nowMs: number): GestureState {
+  private updateFingerExtension(
+    lm2D: Landmark2D[],
+    worldLm: Landmark2D[] | null,
+  ): [boolean, boolean, boolean, boolean] {
+    const use3D = !!worldLm && worldLm.length >= 21;
+    const pts = use3D ? (worldLm as Landmark2D[]) : lm2D;
+    const dFn = use3D ? dist3 : dist2;
+
+    for (let i = 0; i < 4; i += 1) {
+      const [mcpIdx, pipIdx, tipIdx] = FINGER_JOINTS[i];
+      const dTip = dFn(pts[tipIdx], pts[WRIST]);
+      const dPip = Math.max(dFn(pts[pipIdx], pts[WRIST]), 1e-4);
+      const ratio = dTip / dPip;
+      const prev = this.fingerExtended[i];
+
+      if (use3D) {
+        // 计算 PIP 关节 3D 夹角：向量 (MCP - PIP) 与 (TIP - PIP)
+        const v1x = pts[mcpIdx].x - pts[pipIdx].x;
+        const v1y = pts[mcpIdx].y - pts[pipIdx].y;
+        const v1z = pts[mcpIdx].z - pts[pipIdx].z;
+        const v2x = pts[tipIdx].x - pts[pipIdx].x;
+        const v2y = pts[tipIdx].y - pts[pipIdx].y;
+        const v2z = pts[tipIdx].z - pts[pipIdx].z;
+        const len1 = Math.hypot(v1x, v1y, v1z);
+        const len2 = Math.hypot(v2x, v2y, v2z);
+        const cos = len1 > 1e-5 && len2 > 1e-5 ? clamp((v1x * v2x + v1y * v2y + v1z * v2z) / (len1 * len2), -1, 1) : 0;
+        const angleDeg = (Math.acos(cos) * 180) / Math.PI;
+
+        if (!prev) {
+          this.fingerExtended[i] = angleDeg > 136 && ratio > 1.12;
+        } else {
+          this.fingerExtended[i] = angleDeg > 118 && ratio > 1.04;
+        }
+      } else {
+        if (!prev) {
+          this.fingerExtended[i] = ratio > 1.15;
+        } else {
+          this.fingerExtended[i] = ratio > 1.06;
+        }
+      }
+    }
+    return this.fingerExtended;
+  }
+
+  private classifyFingerCount(ext: readonly [boolean, boolean, boolean, boolean]): 1 | 2 | 3 | null {
+    const [idx, mid, ring, pinky] = ext;
+    if (idx && !mid && !ring && !pinky) return 1;
+    if (idx && mid && !ring && !pinky) return 2;
+    // 同时兼容常规比 3 [1,1,1,0] 与中式比 3 / OK 手势 [0,1,1,1]
+    if ((idx && mid && ring && !pinky) || (!idx && mid && ring && pinky)) return 3;
+    return null;
+  }
+
+  /**
+   * @param landmarks 最新 21 点 2D 关键点；未检测到手时传 null
+   * @param nowMs 当前时间
+   * @param worldLandmarks 可选 21 点 3D 世界坐标
+   * @param options 战斗与选卡上下文
+   */
+  update(
+    landmarks: Landmark2D[] | null,
+    nowMs: number,
+    worldLandmarks: Landmark2D[] | null = null,
+    options: GestureFilterOptions = {},
+  ): GestureState {
     const g = this.cfg.gesture;
     const dtMs = this.lastUpdateMs > 0 ? Math.max(0, Math.min(100, nowMs - this.lastUpdateMs)) : 16;
+    const dtSec = dtMs / 1000;
     this.lastUpdateMs = nowMs;
 
+    const ultEnergyFull = options.ultEnergyFull ?? false;
+    const upgradeModalOpen = options.upgradeModalOpen ?? false;
+    const rawConfidence = options.confidence ?? (landmarks ? 0.9 : 0);
+
+    if (!upgradeModalOpen && (this.lockedFingerCount !== null || this.upgradeHoldMs > 0)) {
+      this.resetUpgradeSelection();
+    }
+
+    // ---------- 丢手保护 ----------
     if (!landmarks || landmarks.length < 21) {
       if (this.tracked) {
         this.tracked = false;
@@ -121,10 +307,27 @@ export class GestureFilter {
       const lostElapsed = this.everSeen ? nowMs - this.lostStartMs : Number.POSITIVE_INFINITY;
       const grace = lostElapsed < g.trackingGraceMs;
       const hold = !this.everSeen || lostElapsed < g.holdPositionAfterLostMs;
-      this.fistHoldMs = 0;
-      this.ultFiredForThisFist = false;
-      this.pinchActive = false;
-      this.fistActive = false;
+
+      // 丢手 > 300ms 安全取消蓄力，保留大招能量
+      if (lostElapsed > ULT_LOST_CANCEL_MS) {
+        this.combatPhase = 'IDLE';
+        this.ultChargeHoldMs = 0;
+        this.fistCandidateMs = 0;
+        this.pistolCancelMs = 0;
+        this.poseWindow = [];
+      }
+
+      if (upgradeModalOpen) {
+        this.upgradeJitterMs += dtMs;
+        if (this.upgradeJitterMs > UPGRADE_JITTER_TOLERANCE_MS) {
+          this.upgradeHoldMs = Math.max(0, this.upgradeHoldMs - dtMs * 1.4);
+          if (this.upgradeHoldMs <= 0) this.lockedFingerCount = null;
+        }
+      }
+
+      const shortHold = lostElapsed <= 140;
+      const charging = this.combatPhase === 'ULT_CHARGING';
+      const aiming = shortHold && this.combatPhase === 'AIM_FIRE';
       return {
         isHandTracked: false,
         isTrackingGrace: grace,
@@ -134,74 +337,228 @@ export class GestureFilter {
         aimNormY: this.aimY,
         pinchRatio: this.pinchRatio,
         fistCurlRatio: this.fistCurlRatio,
-        fistHoldMs: 0,
-        gesturePose: 'none',
-        basicAttack: false,
+        fistHoldMs: charging ? this.ultChargeHoldMs : 0,
+        gesturePose: charging ? 'fist' : aiming ? 'pinch' : 'none',
+        basicAttack: aiming,
         ultimate: false,
         lostFrameElapsedMs: Number.isFinite(lostElapsed) ? lostElapsed : 0,
+        activeGesture: charging ? 'fist_charge' : aiming ? 'pistol' : 'none',
+        ultCharging: charging,
+        ultChargeHoldRatio: charging ? clamp(this.ultChargeHoldMs / ULT_OVERLOAD_MS, 0, 1) : 0,
+        ultReadyToRelease: charging && this.ultChargeHoldMs >= ULT_READY_HOLD_MS,
+        moveSpeedWeight: charging ? 0.25 : 1,
+        confidence: grace ? Math.max(0, 1 - lostElapsed / Math.max(1, g.trackingGraceMs)) : 0,
+        detectedFingerCount: this.lockedFingerCount,
+        upgradeConfirmProgress: clamp(this.upgradeHoldMs / UPGRADE_CONFIRM_MS, 0, 1),
+        upgradeConfirmedIndex: null,
       };
     }
 
     if (!this.tracked) {
-      // 重新捕获：若之前丢失过，开启短暂停火窗口
       if (this.everSeen) this.reacquireUntilMs = nowMs + g.reacquireCeasefireMs;
       this.tracked = true;
     }
-    const firstSeen = !this.everSeen;
     this.everSeen = true;
 
-    const palm = this.computePalmSize(landmarks);
-    const palmCenter = this.computePalmCenter(landmarks);
-    const rawPinch = this.computePinchRatio(landmarks, palm);
-    const rawFist = this.computeFistCurl(landmarks, palm, palmCenter);
+    // ---------- 1. 掌心锚点 + 中心 45% 舒适区 + One-Euro Filter ----------
+    const rawAnchorX = (landmarks[WRIST].x + landmarks[MIDDLE_MCP].x) * 0.5;
+    const rawAnchorY = (landmarks[WRIST].y + landmarks[MIDDLE_MCP].y) * 0.5;
+    const mirroredX = 1 - rawAnchorX;
+    const m = this.cfg.arenaMarginRatio;
+    const mappedX = m + clamp((mirroredX - COMFORT_MIN) / COMFORT_SPAN, 0, 1) * (1 - 2 * m);
+    const mappedY = m + clamp((rawAnchorY - COMFORT_MIN) / COMFORT_SPAN, 0, 1) * (1 - 2 * m);
+
+    this.aimX = clamp(this.filterX.filter(mappedX, dtSec), m, 1 - m);
+    this.aimY = clamp(this.filterY.filter(mappedY, dtSec), m, 1 - m);
+
+    // ---------- 2. 3D 旋转不变特征提取 ----------
+    const use3D = !!worldLandmarks && worldLandmarks.length >= 21;
+    const featLm = use3D ? (worldLandmarks as Landmark2D[]) : landmarks;
+    const dFn = use3D ? dist3 : dist2;
+    const palmLen = this.computePalmLen(featLm, use3D);
+
+    let tipDistSum = 0;
+    let tipDistMin = Number.POSITIVE_INFINITY;
+    for (const tip of FINGER_TIPS) {
+      const d = dFn(featLm[tip], featLm[WRIST]);
+      tipDistSum += d;
+      if (d < tipDistMin) tipDistMin = d;
+    }
+    const avgTipRatio = tipDistSum / FINGER_TIPS.length / palmLen;
+    const minTipRatio = tipDistMin / palmLen;
+    const spreadRatio = dFn(featLm[INDEX_TIP], featLm[PINKY_TIP]) / palmLen;
+    const rawPinch = dFn(featLm[THUMB_TIP], featLm[INDEX_TIP]) / palmLen;
+
     const ma = g.metricEmaAlpha;
     this.pinchRatio = this.pinchRatio === null ? rawPinch : this.pinchRatio + ma * (rawPinch - this.pinchRatio);
     this.fistCurlRatio =
-      this.fistCurlRatio === null ? rawFist : this.fistCurlRatio + ma * (rawFist - this.fistCurlRatio);
+      this.fistCurlRatio === null ? avgTipRatio : this.fistCurlRatio + ma * (avgTipRatio - this.fistCurlRatio);
 
-    // 掌心锚点：手腕 + 四个掌指关节的平均
-    const cx = palmCenter.x;
-    const cy = palmCenter.y;
-    const m = this.cfg.arenaMarginRatio;
-    // 镜像：摄像头画面左右翻转，让用户向右移动手时角色也向右
-    const nx = clamp(1 - cx, m, 1 - m);
-    const ny = clamp(cy, m, 1 - m);
-    if (firstSeen) {
-      this.aimX = nx;
-      this.aimY = ny;
-    } else {
-      const pa = g.positionEmaAlpha;
-      this.aimX += pa * (nx - this.aimX);
-      this.aimY += pa * (ny - this.aimY);
+    const ext = this.updateFingerExtension(landmarks, worldLandmarks);
+    const allFourExtended = ext[0] && ext[1] && ext[2] && ext[3];
+    const isPistolRaw = ext[0] && !ext[1] && !ext[2] && !ext[3];
+    const isFistRaw =
+      this.combatPhase === 'ULT_CHARGING'
+        ? avgTipRatio < 1.25 && !allFourExtended
+        : avgTipRatio < 0.95;
+    const isOpenPalmReleaseRaw = allFourExtended && minTipRatio > 1.55 && spreadRatio > 0.95;
+
+    // ---------- 3. 全暂停选卡模式（1 / 2 / 3 指计数） ----------
+    if (upgradeModalOpen) {
+      this.combatPhase = 'IDLE';
+      this.ultChargeHoldMs = 0;
+      this.fistCandidateMs = 0;
+      this.pistolCancelMs = 0;
+
+      const rawCount = this.classifyFingerCount(ext);
+      this.fingerCountWindow.push(rawCount);
+      if (this.fingerCountWindow.length > VOTE_WINDOW_SIZE) this.fingerCountWindow.shift();
+      const votedCount = consensusVote<1 | 2 | 3 | null>(this.fingerCountWindow, this.lastVotedFingerCount);
+      this.lastVotedFingerCount = votedCount;
+
+      let confirmedIndex: 0 | 1 | 2 | null = null;
+      if (votedCount !== null) {
+        if (this.lockedFingerCount === votedCount) {
+          this.upgradeJitterMs = 0;
+          if (!this.upgradeConsumedForCount) {
+            this.upgradeHoldMs = Math.min(UPGRADE_CONFIRM_MS, this.upgradeHoldMs + dtMs);
+            if (this.upgradeHoldMs >= UPGRADE_CONFIRM_MS) {
+              confirmedIndex = (votedCount - 1) as 0 | 1 | 2;
+              this.upgradeConsumedForCount = true;
+            }
+          }
+        } else {
+          this.lockedFingerCount = votedCount;
+          this.upgradeHoldMs = dtMs;
+          this.upgradeJitterMs = 0;
+          this.upgradeConsumedForCount = false;
+        }
+      } else if (this.lockedFingerCount !== null) {
+        // 120ms 抖动容错内不立刻归零，超过后平滑衰减
+        this.upgradeJitterMs += dtMs;
+        if (this.upgradeJitterMs > UPGRADE_JITTER_TOLERANCE_MS) {
+          this.upgradeHoldMs = Math.max(0, this.upgradeHoldMs - dtMs * 1.4);
+          if (this.upgradeHoldMs <= 0) {
+            this.lockedFingerCount = null;
+            this.upgradeConsumedForCount = false;
+          }
+        }
+      }
+
+      return {
+        isHandTracked: true,
+        isTrackingGrace: false,
+        holdPosition: true,
+        reacquireCeasefire: false,
+        aimNormX: this.aimX,
+        aimNormY: this.aimY,
+        pinchRatio: this.pinchRatio,
+        fistCurlRatio: this.fistCurlRatio,
+        fistHoldMs: 0,
+        gesturePose: 'none',
+        basicAttack: false,
+        ultimate: false,
+        lostFrameElapsedMs: 0,
+        activeGesture: 'none',
+        ultCharging: false,
+        ultChargeHoldRatio: 0,
+        ultReadyToRelease: false,
+        moveSpeedWeight: 0,
+        confidence: rawConfidence,
+        detectedFingerCount: this.lockedFingerCount,
+        upgradeConfirmProgress: clamp(this.upgradeHoldMs / UPGRADE_CONFIRM_MS, 0, 1),
+        upgradeConfirmedIndex: confirmedIndex,
+      };
     }
 
-    // 捏合迟滞
-    if (!this.pinchActive && this.pinchRatio < g.pinchEnterThreshold) this.pinchActive = true;
-    else if (this.pinchActive && this.pinchRatio > g.pinchExitThreshold) this.pinchActive = false;
-
-    // 握拳迟滞（curl 越小越握拳）
-    if (!this.fistActive && this.fistCurlRatio < g.fistEnterThreshold) this.fistActive = true;
-    else if (this.fistActive && this.fistCurlRatio > g.fistExitThreshold) this.fistActive = false;
-
-    if (this.fistActive) {
-      this.fistHoldMs += dtMs;
-    } else {
-      this.fistHoldMs = 0;
-      this.ultFiredForThisFist = false;
-    }
-
-    // 优先级：握拳 > 捏合
-    let pose: GesturePose = 'open_palm';
-    if (this.fistActive) pose = 'fist';
-    else if (this.pinchActive) pose = 'pinch';
+    // ---------- 4. 战斗 4 帧滑窗投票 + 迟滞状态机 ----------
+    const rawClass: RawCombatClass = isOpenPalmReleaseRaw
+      ? 'open_palm'
+      : isFistRaw
+        ? 'fist'
+        : isPistolRaw
+          ? 'pistol'
+          : 'other';
+    this.poseWindow.push(rawClass);
+    if (this.poseWindow.length > VOTE_WINDOW_SIZE) this.poseWindow.shift();
+    const votedClass = consensusVote<RawCombatClass>(this.poseWindow, this.lastVotedPose);
+    this.lastVotedPose = votedClass;
 
     const ceasefire = nowMs < this.reacquireUntilMs;
-    const basicAttack = this.pinchActive && !this.fistActive && !ceasefire;
-    let ultimate = false;
-    if (this.fistActive && this.fistHoldMs >= g.fistHoldDurationMs && !ceasefire && !this.ultFiredForThisFist) {
-      ultimate = true;
-      this.ultFiredForThisFist = true;
+    let ultimateTriggered = false;
+
+    if (this.combatPhase === 'ULT_CHARGING') {
+      this.ultChargeHoldMs += dtMs;
+      const readyToRelease = this.ultChargeHoldMs >= ULT_READY_HOLD_MS;
+
+      if (!ultEnergyFull) {
+        // 能量已被外部消耗（例如调试面板强制放招）
+        this.combatPhase = votedClass === 'pistol' ? 'AIM_FIRE' : 'IDLE';
+        this.ultChargeHoldMs = 0;
+        this.pistolCancelMs = 0;
+      } else if (readyToRelease && (votedClass === 'open_palm' || isOpenPalmReleaseRaw)) {
+        // 握拳蓄力 >= 250ms 后张开五指 -> 瞬发清屏大招
+        ultimateTriggered = !ceasefire;
+        this.palmReleaseFeedbackUntilMs = nowMs + PALM_RELEASE_FEEDBACK_MS;
+        this.combatPhase = 'AIM_FIRE';
+        this.ultChargeHoldMs = 0;
+        this.pistolCancelMs = 0;
+        this.fistCandidateMs = 0;
+      } else if (this.ultChargeHoldMs >= ULT_OVERLOAD_MS) {
+        // 持续蓄力 > 2.5s 自动过载释放，防止手酸卡死
+        ultimateTriggered = !ceasefire;
+        this.palmReleaseFeedbackUntilMs = nowMs + PALM_RELEASE_FEEDBACK_MS;
+        this.combatPhase = 'AIM_FIRE';
+        this.ultChargeHoldMs = 0;
+        this.pistolCancelMs = 0;
+        this.fistCandidateMs = 0;
+      } else if (votedClass === 'pistol') {
+        // 切回枪形保持 200ms -> 主动取消蓄力并保留能量
+        this.pistolCancelMs += dtMs;
+        if (this.pistolCancelMs >= ULT_CANCEL_PISTOL_MS) {
+          this.combatPhase = 'AIM_FIRE';
+          this.ultChargeHoldMs = 0;
+          this.pistolCancelMs = 0;
+          this.fistCandidateMs = 0;
+        }
+      } else {
+        this.pistolCancelMs = 0;
+      }
+    } else {
+      // IDLE 或 AIM_FIRE 状态
+      if (ultEnergyFull && votedClass === 'fist') {
+        this.fistCandidateMs += dtMs;
+        if (this.fistCandidateMs >= FIST_ENTER_HOLD_MS) {
+          this.combatPhase = 'ULT_CHARGING';
+          this.ultChargeHoldMs = this.fistCandidateMs;
+          this.pistolCancelMs = 0;
+        }
+      } else {
+        this.fistCandidateMs = 0;
+        this.combatPhase = votedClass === 'pistol' ? 'AIM_FIRE' : 'IDLE';
+      }
     }
+
+    const ultCharging = this.combatPhase === 'ULT_CHARGING';
+    const ultChargeHoldRatio = ultCharging ? clamp(this.ultChargeHoldMs / ULT_OVERLOAD_MS, 0, 1) : 0;
+    const ultReadyToRelease = ultCharging && this.ultChargeHoldMs >= ULT_READY_HOLD_MS;
+
+    let activeGesture: ActiveGestureV3 = 'none';
+    if (ultimateTriggered || nowMs < this.palmReleaseFeedbackUntilMs) {
+      activeGesture = 'palm_release';
+    } else if (ultCharging) {
+      activeGesture = 'fist_charge';
+    } else if (this.combatPhase === 'AIM_FIRE') {
+      activeGesture = 'pistol';
+    }
+
+    const gesturePose: GesturePose = ultCharging
+      ? 'fist'
+      : this.combatPhase === 'AIM_FIRE'
+        ? 'pinch'
+        : 'open_palm';
+
+    const basicAttack = this.combatPhase === 'AIM_FIRE' && !ceasefire;
 
     return {
       isHandTracked: true,
@@ -212,11 +569,20 @@ export class GestureFilter {
       aimNormY: this.aimY,
       pinchRatio: this.pinchRatio,
       fistCurlRatio: this.fistCurlRatio,
-      fistHoldMs: this.fistHoldMs,
-      gesturePose: pose,
+      fistHoldMs: ultCharging ? this.ultChargeHoldMs : 0,
+      gesturePose,
       basicAttack,
-      ultimate,
+      ultimate: ultimateTriggered,
       lostFrameElapsedMs: 0,
+      activeGesture,
+      ultCharging,
+      ultChargeHoldRatio,
+      ultReadyToRelease,
+      moveSpeedWeight: ultCharging ? 0.25 : 1,
+      confidence: rawConfidence,
+      detectedFingerCount: null,
+      upgradeConfirmProgress: 0,
+      upgradeConfirmedIndex: null,
     };
   }
 }

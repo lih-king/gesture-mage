@@ -2,7 +2,7 @@
  * 输入适配器：融合手势与键鼠，输出统一的 InputFrame。
  * - auto：手势优先；手被追踪或处于短暂丢帧保护期时使用手势，否则回落键鼠
  * - gesture / mouse / keyboard：调试面板强制指定输入源
- * 键鼠：鼠标移动 / WASD / 方向键走位，左键或空格普攻，E / F / 右键大招。
+ * 键鼠（v3 保持不变）：鼠标移动 / WASD / 方向键走位，左键或空格普攻，E / F / 右键大招。
  */
 import type { InputFrame, InputModeOverride, InputSource } from '../types/game';
 import type { GestureState } from './gestureFilter';
@@ -21,6 +21,15 @@ export const EMPTY_GESTURE: GestureState = {
   basicAttack: false,
   ultimate: false,
   lostFrameElapsedMs: 0,
+  activeGesture: 'none',
+  ultCharging: false,
+  ultChargeHoldRatio: 0,
+  ultReadyToRelease: false,
+  moveSpeedWeight: 1,
+  confidence: 0,
+  detectedFingerCount: null,
+  upgradeConfirmProgress: 0,
+  upgradeConfirmedIndex: null,
 };
 
 const MOVE_KEYS = new Set(['w', 'a', 's', 'd', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright']);
@@ -186,7 +195,6 @@ export class InputAdapter {
     } else {
       aimX = this.pointerX;
       aimY = this.pointerY;
-      // 鼠标模式下键盘方向键同样可以微调走位
       this.kbX = aimX;
       this.kbY = aimY;
     }
