@@ -1,19 +1,59 @@
-# 手势法师 · Gesture Mage v2
+# 手势法师
 
-Browser game that uses the webcam and MediaPipe hand tracking, with a mouse/keyboard fallback.
+俯视角街机生存游戏。可以用摄像头手势操控法师，也可以随时改用鼠标和键盘。界面为简体中文。
 
-## Run locally
+## 玩法
+
+在法阵中走位、躲避弹幕，并击破不断出现的敌人。战斗中会获得能量，能量蓄满后可以释放清屏大招。波次结束后可选择强化。
+
+开始页提供两种进入方式：
+
+- **开始施法**：使用摄像头手势
+- **键鼠模式**：不依赖摄像头
+
+摄像头不可用或权限被拒绝时，可以直接使用键鼠模式。
+
+## 操作
+
+### 摄像头手势
+
+| 动作 | 效果 |
+| --- | --- |
+| 右手枪形，或伸出食指移动 | 控制法师走位，并自动连发奥术弹 |
+| 能量蓄满后先握拳，再张开手掌 | 释放清屏冲击波 |
+| 选卡时比出 1 / 2 / 3 | 选择对应强化，保持约 0.8 秒后确认 |
+
+右下角会显示镜像摄像头小窗和当前识别到的手势。
+
+### 键鼠
+
+| 操作 | 效果 |
+| --- | --- |
+| 移动鼠标，或 WASD / 方向键 | 走位 |
+| 鼠标左键或空格 | 普攻 |
+| E、F 或鼠标右键 | 能量蓄满后释放清屏大招 |
+| 鼠标点击，或键盘 1 / 2 / 3 | 选择强化 |
+
+## 本地运行
+
+需要 Node.js。摄像头访问要求 HTTPS 或 `localhost`。
 
 ```bash
 npm install
 npm run dev
 ```
 
-Production build and preview:
+生产构建与预览：
 
 ```bash
 npm run build
-npx vite preview --host 0.0.0.0 --port 4173
+npm run preview
 ```
 
-Camera access (`getUserMedia`) needs HTTPS or localhost.
+手势识别使用浏览器摄像头和 MediaPipe Hands。模型与 WASM 位于 `public/mediapipe/`。
+
+## 仓库说明
+
+- `src/`：游戏界面、战斗、手势识别与音效
+- `public/`：图标、分享图和本地 MediaPipe 资源
+- `SPEC.md`、`SPEC_V2.md`：早期开发规格，不是当前版本的使用说明
