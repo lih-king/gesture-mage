@@ -25,6 +25,7 @@ import {
   drawManaEmbers,
   drawScarfTrail,
   drawSpeedlines,
+  drawCachedVignette,
   drawStarBurst,
   drawUltCutIn,
   drawUltSpeedlines,
@@ -49,6 +50,23 @@ const WINDUP_SEC = 0.28;
 
 const glowSpriteCache = new Map<string, HTMLCanvasElement>();
 const bulletStampCache = new Map<string, HTMLCanvasElement>();
+const starStampCache = new Map<string, HTMLCanvasElement>();
+
+function getStarStamp(color: string): HTMLCanvasElement | null {
+  if (typeof document === 'undefined') return null;
+  const cached = starStampCache.get(color);
+  if (cached) return cached;
+  const size = 48;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const g = canvas.getContext('2d');
+  if (!g) return null;
+  g.translate(size / 2, size / 2);
+  drawStarBurst(g, 16, color);
+  starStampCache.set(color, canvas);
+  return canvas;
+}
 
 function getGlowSprite(coreColor: string, glowColor: string, radius: number): HTMLCanvasElement | null {
   if (typeof document === 'undefined') return null;
@@ -225,10 +243,7 @@ function drawTutorialBeacon(ctx: CanvasRenderingContext2D, world: World): void {
   ctx.stroke();
   ctx.setLineDash([]);
 
-  const grad = ctx.createRadialGradient(0, 0, 4, 0, 0, 42);
-  grad.addColorStop(0, 'rgba(56, 189, 248, 0.3)');
-  grad.addColorStop(1, 'rgba(56, 189, 248, 0)');
-  ctx.fillStyle = grad;
+  ctx.fillStyle = 'rgba(56, 189, 248, 0.18)';
   ctx.beginPath();
   ctx.arc(0, 0, 42, 0, TAU);
   ctx.fill();
@@ -1000,12 +1015,19 @@ export function renderWorld(
   for (const sp of world.hitSparks) {
     const alpha = Math.max(0, sp.life / sp.maxLife);
     const sz = sp.size * (1.25 - alpha * 0.4);
-    ctx.save();
-    ctx.translate(sp.x, sp.y);
+    const stamp = getStarStamp(sp.color);
     ctx.globalAlpha = alpha;
-    drawStarBurst(ctx, sz, sp.color);
-    ctx.restore();
+    if (stamp) {
+      const draw = sz * 2.4;
+      ctx.drawImage(stamp, sp.x - draw / 2, sp.y - draw / 2, draw, draw);
+    } else {
+      ctx.save();
+      ctx.translate(sp.x, sp.y);
+      drawStarBurst(ctx, sz, sp.color);
+      ctx.restore();
+    }
   }
+  ctx.globalAlpha = 1;
 
   for (const s of world.shockwaves) {
     const alpha = Math.max(0, s.life / s.maxLife);
@@ -1108,20 +1130,12 @@ export function renderWorld(
 
   if (world.frostFreezeSec > 0 && world.phase === 'playing') {
     const a = Math.min(0.28, (world.frostFreezeSec / 2.5) * 0.28);
-    const fg = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.35, W / 2, H / 2, Math.max(W, H) * 0.72);
-    fg.addColorStop(0, 'rgba(56, 189, 248, 0)');
-    fg.addColorStop(1, `rgba(56, 189, 248, ${a})`);
-    ctx.fillStyle = fg;
-    ctx.fillRect(-20, -20, W + 40, H + 40);
+    drawCachedVignette(ctx, W, H, a, '56, 189, 248');
   }
 
   if (world.player.flashMs > cfg.feedback.hitFlashMs && world.phase === 'playing') {
     const a = Math.min(0.35, (world.player.flashMs / (cfg.feedback.hitFlashMs * 3)) * 0.35);
-    const vg = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.3, W / 2, H / 2, Math.max(W, H) * 0.7);
-    vg.addColorStop(0, 'rgba(255, 77, 109, 0)');
-    vg.addColorStop(1, `rgba(255, 77, 109, ${a})`);
-    ctx.fillStyle = vg;
-    ctx.fillRect(-20, -20, W + 40, H + 40);
+    drawCachedVignette(ctx, W, H, a, '255, 77, 109');
   }
 
   ctx.restore();

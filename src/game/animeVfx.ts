@@ -3,9 +3,9 @@
  * Geometric polygons and additive strokes only — no per-particle shadowBlur.
  */
 import type { World } from './world';
+import { emberCap, speedlineCount } from './perfCaps';
 
 const TAU = Math.PI * 2;
-const EMBER_COUNT = 42;
 const SCARF_MAX = 10;
 
 interface Ember {
@@ -33,6 +33,10 @@ let lastT = -1;
 let speedSmooth = 0;
 let arenaW = 0;
 let arenaH = 0;
+let backdropCache: HTMLCanvasElement | null = null;
+let magicCircleCache: HTMLCanvasElement | null = null;
+let magicCircleChargeCache: HTMLCanvasElement | null = null;
+const vignetteCaches = new Map<string, HTMLCanvasElement>();
 
 function rand(min: number, max: number): number {
   return min + Math.random() * (max - min);
@@ -64,11 +68,16 @@ export function tickAnimeVfx(world: World): void {
   const dt = lastT < 0 ? 0.016 : Math.max(0, Math.min(0.05, t - lastT));
   lastT = t;
 
+  const emberLimit = emberCap();
   if (arenaW !== world.width || arenaH !== world.height || embers.length === 0) {
     arenaW = world.width;
     arenaH = world.height;
     embers.length = 0;
-    for (let i = 0; i < EMBER_COUNT; i += 1) embers.push(spawnEmber(arenaW, arenaH, true));
+    backdropCache = null;
+    vignetteCaches.clear();
+    for (let i = 0; i < emberLimit; i += 1) embers.push(spawnEmber(arenaW, arenaH, true));
+  } else if (embers.length > emberLimit) {
+    embers.length = emberLimit;
   }
 
   for (const ember of embers) {
@@ -110,7 +119,7 @@ export function getMoveSpeed(): number {
   return speedSmooth;
 }
 
-export function drawAnimeSky(ctx: CanvasRenderingContext2D, w: number, h: number, t: number): void {
+function paintAnimeSky(ctx: CanvasRenderingContext2D, w: number, h: number): void {
   const sky = ctx.createLinearGradient(0, 0, 0, h);
   sky.addColorStop(0, '#12082a');
   sky.addColorStop(0.42, '#0a1030');
@@ -128,15 +137,12 @@ export function drawAnimeSky(ctx: CanvasRenderingContext2D, w: number, h: number
   ctx.arc(w * 0.835, h * 0.128, Math.min(w, h) * 0.038, 0, TAU);
   ctx.fill();
 
-  ctx.fillStyle = 'rgba(226, 232, 255, 0.55)';
+  ctx.fillStyle = 'rgba(226, 232, 255, 0.5)';
   for (let i = 0; i < 28; i += 1) {
     const sx = ((i * 97) % 1000) / 1000 * w;
     const sy = ((i * 53) % 700) / 1000 * h * 0.55;
-    const twinkle = 0.35 + 0.65 * Math.abs(Math.sin(t * 1.7 + i));
-    ctx.globalAlpha = twinkle * 0.7;
     ctx.fillRect(sx, sy, i % 5 === 0 ? 2 : 1.2, i % 5 === 0 ? 2 : 1.2);
   }
-  ctx.globalAlpha = 1;
 
   const floor = ctx.createRadialGradient(w * 0.5, h * 0.72, 20, w * 0.5, h * 0.78, Math.max(w, h) * 0.55);
   floor.addColorStop(0, 'rgba(88, 56, 180, 0.16)');
@@ -160,6 +166,28 @@ export function drawAnimeSky(ctx: CanvasRenderingContext2D, w: number, h: number
     ctx.lineTo(w, y);
   }
   ctx.stroke();
+}
+
+function ensureBackdrop(w: number, h: number): HTMLCanvasElement | null {
+  if (typeof document === 'undefined') return null;
+  if (backdropCache && backdropCache.width === w && backdropCache.height === h) return backdropCache;
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(w));
+  canvas.height = Math.max(1, Math.round(h));
+  const g = canvas.getContext('2d');
+  if (!g) return null;
+  paintAnimeSky(g, w, h);
+  backdropCache = canvas;
+  return canvas;
+}
+
+export function drawAnimeSky(ctx: CanvasRenderingContext2D, w: number, h: number, _t: number): void {
+  const cached = ensureBackdrop(w, h);
+  if (cached) {
+    ctx.drawImage(cached, 0, 0, w, h);
+    return;
+  }
+  paintAnimeSky(ctx, w, h);
 }
 
 export function drawManaEmbers(ctx: CanvasRenderingContext2D): void {
@@ -196,7 +224,7 @@ export function drawSpeedlines(
   if (intensity <= 0.04) return;
   const cx = w * 0.5;
   const cy = h * 0.5;
-  const count = 18;
+  const count = speedlineCount();
   ctx.save();
   ctx.strokeStyle = `rgba(226, 232, 255, ${0.08 + intensity * 0.28})`;
   ctx.lineWidth = 1.2;
@@ -212,6 +240,63 @@ export function drawSpeedlines(
   ctx.restore();
 }
 
+function bakeMagicCircle(charging: boolean): HTMLCanvasElement | null {
+  if (typeof document === 'undefined') return null;
+  const size = 192;
+  const half = size / 2;
+  const radius = 32;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const g = canvas.getContext('2d');
+  if (!g) return null;
+  g.translate(half, half);
+  const glow = g.createRadialGradient(0, 0, 4, 0, 0, radius * 2.4);
+  glow.addColorStop(0, charging ? 'rgba(255, 209, 102, 0.28)' : 'rgba(0, 240, 255, 0.2)');
+  glow.addColorStop(1, 'rgba(0, 0, 0, 0)');
+  g.fillStyle = glow;
+  g.beginPath();
+  g.arc(0, 0, radius * 2.4, 0, TAU);
+  g.fill();
+  g.strokeStyle = charging ? 'rgba(255, 209, 102, 0.9)' : 'rgba(0, 240, 255, 0.82)';
+  g.lineWidth = 1.8;
+  g.beginPath();
+  g.arc(0, 0, radius * 2.15, 0, TAU);
+  g.stroke();
+  g.setLineDash([5, 7]);
+  g.beginPath();
+  g.arc(0, 0, radius * 1.78, 0, TAU);
+  g.stroke();
+  g.setLineDash([]);
+  g.strokeStyle = charging ? 'rgba(255, 122, 223, 0.85)' : 'rgba(184, 41, 255, 0.78)';
+  g.lineWidth = 1.5;
+  g.beginPath();
+  g.arc(0, 0, radius * 1.42, 0, TAU);
+  g.stroke();
+  for (let i = 0; i < 6; i += 1) {
+    const a = (i / 6) * TAU;
+    g.beginPath();
+    g.moveTo(Math.cos(a) * radius * 1.42, Math.sin(a) * radius * 1.42);
+    g.lineTo(Math.cos(a) * radius * 2.05, Math.sin(a) * radius * 2.05);
+    g.stroke();
+  }
+  g.strokeStyle = 'rgba(255, 244, 214, 0.8)';
+  g.lineWidth = 1.3;
+  for (const offset of [0, Math.PI / 3]) {
+    g.beginPath();
+    for (let i = 0; i < 3; i += 1) {
+      const a = offset + (i / 3) * TAU - Math.PI / 2;
+      const px = Math.cos(a) * radius * 1.18;
+      const py = Math.sin(a) * radius * 1.18;
+      if (i === 0) g.moveTo(px, py);
+      else g.lineTo(px, py);
+    }
+    g.closePath();
+    g.stroke();
+  }
+  return canvas;
+}
+
 export function drawMagicCircle(
   ctx: CanvasRenderingContext2D,
   x: number,
@@ -220,57 +305,19 @@ export function drawMagicCircle(
   t: number,
   charging: boolean,
 ): void {
+  if (charging) {
+    if (!magicCircleChargeCache) magicCircleChargeCache = bakeMagicCircle(true);
+  } else if (!magicCircleCache) {
+    magicCircleCache = bakeMagicCircle(false);
+  }
+  const stamp = charging ? magicCircleChargeCache : magicCircleCache;
   ctx.save();
   ctx.translate(x, y + radius * 0.55);
   ctx.scale(1, 0.42);
-
-  const glow = ctx.createRadialGradient(0, 0, 4, 0, 0, radius * 2.4);
-  glow.addColorStop(0, charging ? 'rgba(255, 209, 102, 0.28)' : 'rgba(0, 240, 255, 0.2)');
-  glow.addColorStop(1, 'rgba(0, 0, 0, 0)');
-  ctx.fillStyle = glow;
-  ctx.beginPath();
-  ctx.arc(0, 0, radius * 2.4, 0, TAU);
-  ctx.fill();
-
   ctx.rotate(t * 0.9);
-  ctx.strokeStyle = charging ? 'rgba(255, 209, 102, 0.9)' : 'rgba(0, 240, 255, 0.82)';
-  ctx.lineWidth = 1.8;
-  ctx.beginPath();
-  ctx.arc(0, 0, radius * 2.15, 0, TAU);
-  ctx.stroke();
-  ctx.setLineDash([5, 7]);
-  ctx.beginPath();
-  ctx.arc(0, 0, radius * 1.78, 0, TAU);
-  ctx.stroke();
-  ctx.setLineDash([]);
-
-  ctx.rotate(-t * 1.6);
-  ctx.strokeStyle = charging ? 'rgba(255, 122, 223, 0.85)' : 'rgba(184, 41, 255, 0.78)';
-  ctx.lineWidth = 1.5;
-  ctx.beginPath();
-  ctx.arc(0, 0, radius * 1.42, 0, TAU);
-  ctx.stroke();
-  for (let i = 0; i < 6; i += 1) {
-    const a = (i / 6) * TAU;
-    ctx.beginPath();
-    ctx.moveTo(Math.cos(a) * radius * 1.42, Math.sin(a) * radius * 1.42);
-    ctx.lineTo(Math.cos(a) * radius * 2.05, Math.sin(a) * radius * 2.05);
-    ctx.stroke();
-  }
-
-  ctx.strokeStyle = 'rgba(255, 244, 214, 0.8)';
-  ctx.lineWidth = 1.3;
-  for (const offset of [0, Math.PI / 3]) {
-    ctx.beginPath();
-    for (let i = 0; i < 3; i += 1) {
-      const a = offset + (i / 3) * TAU - Math.PI / 2;
-      const px = Math.cos(a) * radius * 1.18;
-      const py = Math.sin(a) * radius * 1.18;
-      if (i === 0) ctx.moveTo(px, py);
-      else ctx.lineTo(px, py);
-    }
-    ctx.closePath();
-    ctx.stroke();
+  if (stamp) {
+    const drawSize = radius * 5.1;
+    ctx.drawImage(stamp, -drawSize / 2, -drawSize / 2, drawSize, drawSize);
   }
   ctx.restore();
 }
@@ -374,13 +421,42 @@ export function drawChargeSuction(
   ctx.restore();
 }
 
+function ensureVignette(w: number, h: number, rgb: string): HTMLCanvasElement | null {
+  if (typeof document === 'undefined') return null;
+  const key = `${Math.round(w)}x${Math.round(h)}|${rgb}`;
+  const cached = vignetteCaches.get(key);
+  if (cached) return cached;
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(w));
+  canvas.height = Math.max(1, Math.round(h));
+  const g = canvas.getContext('2d');
+  if (!g) return null;
+  const vg = g.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.28, w / 2, h / 2, Math.max(w, h) * 0.72);
+  vg.addColorStop(0, `rgba(${rgb}, 0)`);
+  vg.addColorStop(1, `rgba(${rgb}, 1)`);
+  g.fillStyle = vg;
+  g.fillRect(0, 0, w, h);
+  vignetteCaches.set(key, canvas);
+  return canvas;
+}
+
+export function drawCachedVignette(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  alpha: number,
+  rgb = '48, 8, 42',
+): void {
+  const cached = ensureVignette(w, h, rgb);
+  if (!cached || alpha <= 0) return;
+  ctx.save();
+  ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
+  ctx.drawImage(cached, 0, 0, w, h);
+  ctx.restore();
+}
+
 export function drawChargeVignette(ctx: CanvasRenderingContext2D, w: number, h: number, ratio: number): void {
-  const a = 0.12 + ratio * 0.22;
-  const vg = ctx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.28, w / 2, h / 2, Math.max(w, h) * 0.72);
-  vg.addColorStop(0, 'rgba(20, 8, 36, 0)');
-  vg.addColorStop(1, `rgba(48, 8, 42, ${a})`);
-  ctx.fillStyle = vg;
-  ctx.fillRect(-20, -20, w + 40, h + 40);
+  drawCachedVignette(ctx, w, h, 0.12 + ratio * 0.22);
 }
 
 export function drawCelMage(

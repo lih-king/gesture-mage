@@ -25,6 +25,7 @@ import { GestureFilter, type GestureState } from '../vision/gestureFilter';
 import { HandTracker } from '../vision/handTracker';
 import { EMPTY_GESTURE, InputAdapter } from '../vision/inputAdapter';
 import { castUltimate, resolveCombat } from './combat';
+import { canvasDprCap } from './perfCaps';
 import { renderWorld } from './renderer';
 import {
   applyUpgradeSelection,
@@ -108,6 +109,7 @@ class GestureMageEngine implements GameEngineBridge {
 
   private readonly subscribers = new Set<(hud: HudSnapshot | HudSnapshotV2 | HudSnapshotV3) => void>();
   private lastNotifyMs = 0;
+  private lastHudKey = '';
 
   constructor(options: GameEngineBridgeOptions = {}) {
     this.cfg = cloneConfigV2(options.config);
@@ -117,12 +119,56 @@ class GestureMageEngine implements GameEngineBridge {
     this.world = createWorld(Math.max(320, w), Math.max(240, h), this.cfg);
   }
 
+  private hudDisplayKey(snap: HudSnapshotV3): string {
+    const boss = snap.boss;
+    return [
+      snap.phase,
+      Math.round(snap.hp),
+      Math.round(snap.ultCharge),
+      snap.ultReady ? 1 : 0,
+      snap.waveIndex,
+      Math.floor(snap.waveRemainingSec),
+      snap.score,
+      snap.kills,
+      snap.activeSource,
+      snap.isTrackingGrace ? 1 : 0,
+      snap.cameraReady ? 1 : 0,
+      snap.cameraError ?? '',
+      snap.inputMode,
+      snap.activeGesture,
+      snap.ultCharging ? 1 : 0,
+      Math.round(snap.ultChargeHoldRatio * 20),
+      snap.ultReadyToRelease ? 1 : 0,
+      Math.round(snap.gestureConfidence * 10),
+      snap.tutorial.active ? 1 : 0,
+      snap.tutorial.step,
+      Math.round(snap.tutorial.progress * 20),
+      snap.combo,
+      snap.maxCombo,
+      snap.comboMultiplier,
+      Math.round(snap.comboDecayRatio * 20),
+      snap.grazeCount,
+      snap.shield,
+      Math.round(snap.fistCooldownRatio * 20),
+      boss ? `${boss.active}|${Math.round(boss.hp)}|${boss.phase}|${boss.shieldCrystalsLeft}` : '',
+      snap.upgradeModal.open ? 1 : 0,
+      snap.upgradeModal.hoverIndex ?? '',
+      Math.round((snap.upgradeModal.hoverProgress ?? 0) * 20),
+      snap.upgradeModal.detectedFingerCount ?? '',
+      Math.round(snap.upgradeModal.confirmProgress * 20),
+      snap.ownedUpgrades.length,
+    ].join('|');
+  }
+
   private notifySubscribers(force = false): void {
     if (this.subscribers.size === 0) return;
     const now = performance.now();
-    if (!force && now - this.lastNotifyMs < 33) return;
-    this.lastNotifyMs = now;
+    if (!force && now - this.lastNotifyMs < 90) return;
     const snap = this.getHudSnapshotV3();
+    const key = this.hudDisplayKey(snap);
+    if (!force && key === this.lastHudKey) return;
+    this.lastHudKey = key;
+    this.lastNotifyMs = now;
     for (const cb of this.subscribers) {
       try {
         cb(snap);
@@ -138,7 +184,7 @@ class GestureMageEngine implements GameEngineBridge {
     const rect = this.canvas.getBoundingClientRect();
     const cssW = Math.max(1, Math.floor(rect.width || window.innerWidth));
     const cssH = Math.max(1, Math.floor(rect.height || window.innerHeight));
-    this.dpr = Math.min(window.devicePixelRatio || 1, 2);
+    this.dpr = Math.min(window.devicePixelRatio || 1, canvasDprCap());
     this.canvas.width = Math.floor(cssW * this.dpr);
     this.canvas.height = Math.floor(cssH * this.dpr);
     resizeWorld(this.world, cssW, cssH);

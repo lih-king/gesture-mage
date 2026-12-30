@@ -18,6 +18,7 @@ import type {
   UpgradeCardOption,
   WaveConfig,
 } from '../types/game';
+import { floatingTextCap, particleCap, shockwaveCap, sparkCap } from './perfCaps';
 
 export const TUTORIAL_STORAGE_KEY = 'mage_tutorial_done';
 
@@ -298,7 +299,7 @@ export function pushFloatingText(
   life = 0.7,
   comic = false,
 ): void {
-  if (world.floatingTexts.length > 48) world.floatingTexts.shift();
+  if (world.floatingTexts.length >= floatingTextCap()) world.floatingTexts.shift();
   world.floatingTexts.push({
     x,
     y,
@@ -330,7 +331,7 @@ export function spawnSparkStreaks(
   speed: number,
   color: string,
 ): void {
-  const budget = Math.max(0, 260 - world.particles.length);
+  const budget = Math.max(0, particleCap() - world.particles.length);
   const n = Math.min(count, budget);
   const base = Math.random() * Math.PI * 2;
   for (let i = 0; i < n; i += 1) {
@@ -359,7 +360,7 @@ export function spawnBurst(
   color: string,
   size = 3,
 ): void {
-  const budget = Math.max(0, 260 - world.particles.length);
+  const budget = Math.max(0, particleCap() - world.particles.length);
   const n = Math.min(count, budget);
   for (let i = 0; i < n; i += 1) {
     const a = Math.random() * Math.PI * 2;
@@ -1218,7 +1219,7 @@ export function updateWorld(
   world.shakeMs = Math.max(0, world.shakeMs - dt * 1000);
   world.basicCooldownMs = Math.max(0, world.basicCooldownMs - dt * 1000);
   world.muzzleFlashMs = Math.max(0, world.muzzleFlashMs - dt * 1000);
-  if (extras?.ultCharging && world.particles.length < 240) {
+  if (extras?.ultCharging && world.particles.length < particleCap()) {
     const ang = Math.random() * Math.PI * 2;
     const dist = 54 + Math.random() * 34;
     world.particles.push({
@@ -1562,6 +1563,8 @@ export function updateParticles(world: World, dt: number): void {
     pt.life -= dt;
   }
   world.particles = world.particles.filter((pt) => pt.life > 0);
+  const pCap = particleCap();
+  if (world.particles.length > pCap) world.particles.splice(0, world.particles.length - pCap);
 
   for (const s of world.shockwaves) {
     s.life -= dt;
@@ -1569,6 +1572,8 @@ export function updateParticles(world: World, dt: number): void {
     s.radius = s.maxRadius * (1 - Math.pow(1 - t, 3));
   }
   world.shockwaves = world.shockwaves.filter((s) => s.life > 0);
+  const swCap = shockwaveCap();
+  if (world.shockwaves.length > swCap) world.shockwaves.splice(0, world.shockwaves.length - swCap);
 
   for (const ft of world.floatingTexts) {
     ft.y += ft.vy * dt;
@@ -1577,6 +1582,8 @@ export function updateParticles(world: World, dt: number): void {
     ft.life -= dt;
   }
   world.floatingTexts = world.floatingTexts.filter((ft) => ft.life > 0);
+  const textCap = floatingTextCap();
+  if (world.floatingTexts.length > textCap) world.floatingTexts.splice(0, world.floatingTexts.length - textCap);
 
   for (const arc of world.lightningArcs) {
     arc.life -= dt;
@@ -1587,6 +1594,8 @@ export function updateParticles(world: World, dt: number): void {
     sp.life -= dt;
   }
   world.hitSparks = world.hitSparks.filter((sp) => sp.life > 0);
+  const spCap = sparkCap();
+  if (world.hitSparks.length > spCap) world.hitSparks.splice(0, world.hitSparks.length - spCap);
 }
 
 export function waveRemainingSec(world: World): number {

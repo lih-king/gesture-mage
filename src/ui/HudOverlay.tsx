@@ -93,25 +93,25 @@ const KEYFRAMES = `
 @keyframes ag-pulse-ring { 0%, 100% { transform: scale(1); opacity: 0.82; } 50% { transform: scale(1.06); opacity: 1; } }
 @keyframes gm-combo-bounce { 0% { transform: skewX(-12deg) scale(0.82); } 45% { transform: skewX(-12deg) scale(1.16); } 100% { transform: skewX(-12deg) scale(1); } }
 @keyframes gm-ult-shimmer { 0% { background-position: 0% 50%; } 100% { background-position: 200% 50%; } }
+@keyframes gm-rank-in { 0% { opacity: 0; transform: scale(0.62) rotate(-8deg); } 70% { opacity: 1; transform: scale(1.08) rotate(2deg); } 100% { opacity: 1; transform: scale(1) rotate(0deg); } }
+@keyframes gm-start-glow { 0%, 100% { box-shadow: 0 0 18px rgba(255, 209, 102, 0.42), 0 0 36px rgba(255, 176, 64, 0.18); } 50% { box-shadow: 0 0 28px rgba(255, 226, 150, 0.78), 0 0 54px rgba(255, 176, 64, 0.32); } }
 `;
 
 const clamp01 = (value: number): number => (Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : 0);
 
 const glassStyle: React.CSSProperties = {
-  background: 'rgba(12, 16, 38, 0.72)',
-  backdropFilter: 'blur(18px)',
-  WebkitBackdropFilter: 'blur(18px)',
+  background: 'rgba(11, 15, 31, 0.86)',
   border: '1px solid rgba(255, 209, 102, 0.28)',
   boxShadow: '0 12px 36px rgba(2, 5, 16, 0.58), inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 0 0 1px rgba(0, 240, 255, 0.08)',
   borderRadius: 18,
 };
 
-/** 局内 HUD 减负：更通透、细边框、更紧凑留白，把视觉焦点让给战场。 */
+/** 局内 HUD 减负：高对比半透明底，避免在实时画布上使用 backdrop-filter。 */
 const hudCardStyle: React.CSSProperties = {
   ...glassStyle,
-  background: 'rgba(10, 14, 34, 0.58)',
-  border: '1px solid rgba(255, 209, 102, 0.2)',
-  boxShadow: '0 8px 22px rgba(2, 5, 16, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.05)',
+  background: 'rgba(11, 15, 31, 0.86)',
+  border: '1px solid rgba(255, 209, 102, 0.28)',
+  boxShadow: '0 8px 22px rgba(2, 5, 16, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 0 0 1px rgba(0, 240, 255, 0.1)',
   borderRadius: 14,
 };
 
@@ -233,12 +233,13 @@ function ActionButton({
   };
   const variants: Record<'primary' | 'secondary' | 'ghost', React.CSSProperties> = {
     primary: {
-      border: `1px solid ${C.cyan}`,
+      border: '1px solid rgba(255, 236, 186, 0.95)',
       background: hovered
-        ? 'linear-gradient(120deg, #00F0FF, #B829FF)'
-        : 'linear-gradient(120deg, rgba(0, 240, 255, 0.9), rgba(184, 41, 255, 0.9))',
-      color: '#050A18',
-      boxShadow: `0 0 24px rgba(0, 240, 255, ${hovered ? 0.55 : 0.32})`,
+        ? 'linear-gradient(120deg, #FFF4CC, #FFD166 46%, #F0B429)'
+        : 'linear-gradient(120deg, #FFE7A8, #FFD166 52%, #E8A317)',
+      color: '#1A1204',
+      boxShadow: `0 0 ${hovered ? 32 : 22}px rgba(255, 209, 102, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.55)`,
+      animation: 'gm-start-glow 2.4s ease-in-out infinite',
     },
     secondary: {
       border: `1px solid rgba(184, 41, 255, 0.65)`,
@@ -412,6 +413,27 @@ function ComboRing({
   );
 }
 
+function ArcaneCrest(): React.ReactElement {
+  const star = (x: number, y: number) =>
+    `${x},${y - 7} ${x + 2.4},${y - 1.6} ${x + 8},${y} ${x + 2.4},${y + 1.6} ${x},${y + 7} ${x - 2.4},${y + 1.6} ${x - 8},${y} ${x - 2.4},${y - 1.6}`;
+  return (
+    <div className="gm-crest" aria-hidden>
+      <svg className="gm-crest-mark" viewBox="0 0 120 120">
+        <g fill="none" stroke="#FFD166" strokeWidth="1.4">
+          <circle cx="60" cy="60" r="46" />
+          <circle cx="60" cy="60" r="34" strokeDasharray="3 6" />
+          <polygon points="60,22 88,74 32,74" />
+          <polygon points="60,98 32,46 88,46" />
+        </g>
+      </svg>
+      <svg className="gm-crest-star gm-crest-star-tl" viewBox="0 0 16 16"><polygon points={star(8, 8)} fill="#FFD166" /></svg>
+      <svg className="gm-crest-star gm-crest-star-tr" viewBox="0 0 16 16"><polygon points={star(8, 8)} fill="#FFD166" /></svg>
+      <svg className="gm-crest-star gm-crest-star-bl" viewBox="0 0 16 16"><polygon points={star(8, 8)} fill="#FFD166" /></svg>
+      <svg className="gm-crest-star gm-crest-star-br" viewBox="0 0 16 16"><polygon points={star(8, 8)} fill="#FFD166" /></svg>
+    </div>
+  );
+}
+
 function ArcaneCircle(): React.ReactElement {
   return (
     <>
@@ -516,23 +538,29 @@ function TitleScreen({
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
-        background: `radial-gradient(circle at 50% 45%, rgba(19, 25, 56, 0.72), ${C.bg} 72%)`,
+        background: 'radial-gradient(circle at 50% 38%, rgba(42, 28, 78, 0.92), #070814 68%)',
         pointerEvents: 'auto',
         animation: 'ag-fade-in 0.35s ease',
       }}
     >
       <ArcaneCircle />
       <div
+        className="gm-hero-card"
         style={{
           ...glassStyle,
           position: 'relative',
           width: 'min(760px, calc(100vw - 24px))',
           maxHeight: 'calc(100vh - 20px)',
           overflowY: 'auto',
-          padding: 'clamp(16px, 3vw, 28px) clamp(14px, 3vw, 30px) 20px',
+          padding: 'clamp(36px, 4vw, 48px) clamp(16px, 3vw, 34px) 22px',
           textAlign: 'center',
+          background: 'linear-gradient(180deg, rgba(18, 16, 42, 0.96), rgba(11, 15, 31, 0.94))',
+          border: '1px solid rgba(255, 209, 102, 0.46)',
+          boxShadow: '0 24px 60px rgba(2, 5, 16, 0.62), inset 0 1px 0 rgba(255, 236, 186, 0.16), 0 0 0 1px rgba(0, 240, 255, 0.08)',
         }}
       >
+        <ArcaneCrest />
+        <div style={{ position: 'relative', zIndex: 1 }}>
         <div
           style={{
             display: 'inline-flex',
@@ -561,23 +589,26 @@ function TitleScreen({
           {hud.cameraReady ? '摄像头手势就绪' : '键鼠模式可用'}
         </div>
 
+        <div style={{ marginTop: 16, fontSize: 11, letterSpacing: '0.28em', color: '#F6E7B8', fontWeight: 700 }}>
+          ARCANE GESTURE
+        </div>
         <h1
           style={{
-            margin: '14px 0 6px',
-            fontSize: 'clamp(28px, 5.4vw, 42px)',
+            margin: '6px 0 4px',
+            fontSize: 'clamp(34px, 7vw, 56px)',
             fontWeight: 900,
-            letterSpacing: '0.08em',
-            background: `linear-gradient(110deg, #FFFFFF, ${C.cyan} 48%, ${C.purple})`,
+            letterSpacing: '0.16em',
+            background: 'linear-gradient(180deg, #FFF8E4 8%, #FFD166 48%, #F0B429 100%)',
             WebkitBackgroundClip: 'text',
             backgroundClip: 'text',
             color: 'transparent',
-            textShadow: '0 0 36px rgba(0, 240, 255, 0.25)',
+            textShadow: '0 0 28px rgba(255, 209, 102, 0.28)',
           }}
         >
-          奥术手印 · ARCANE GESTURE
+          手势法师
         </h1>
-        <div style={{ fontSize: 13, color: '#A7BAD8', marginBottom: 18 }}>
-          以手为杖，以势为咒 · 在弹幕之海中刻下你的法阵
+        <div style={{ fontSize: 13, color: '#D5C7A4', marginBottom: 18, letterSpacing: '0.04em' }}>
+          奥术手印 · 以手为杖，以势为咒
         </div>
 
         {hud.cameraError ? (
@@ -636,9 +667,9 @@ function TitleScreen({
         </div>
 
         <div style={{ display: 'flex', gap: 12, justifyContent: 'center', flexWrap: 'wrap' }}>
-          <ActionButton onClick={onStartGesture} variant="primary" style={{ minWidth: 196 }}>
-            ✦ 摄像头手势
-            <div style={{ fontSize: 10, fontWeight: 600, opacity: 0.78, marginTop: 2 }}>Webcam Gesture</div>
+          <ActionButton onClick={onStartGesture} variant="primary" style={{ minWidth: 210, padding: '13px 26px' }}>
+            ✦ 开始施法
+            <div style={{ fontSize: 10, fontWeight: 700, opacity: 0.78, marginTop: 2 }}>摄像头手势 · Start</div>
           </ActionButton>
           <ActionButton onClick={onStartMouse} variant="secondary" style={{ minWidth: 196 }}>
             键鼠模式
@@ -669,6 +700,7 @@ function TitleScreen({
           <span style={{ fontSize: 11, color: '#7F93B5' }}>
             鼠标移动 / WASD 走位 · 左键或空格普攻 · E / F / 右键清屏
           </span>
+        </div>
         </div>
       </div>
     </div>
@@ -946,10 +978,10 @@ function UltRing({
       : '保持握拳，蓄力变金即可张掌'
     : inputMode === 'gesture'
       ? ready
-        ? '握拳释放清屏'
+        ? '握拳蓄力 → 张掌奥义'
         : '满能后握拳或 E / F / 右键清屏'
       : ready
-        ? '按 E / F / 右键 释放清屏'
+        ? '握拳蓄力 → 张掌奥义'
         : '满能后握拳或 E / F / 右键清屏';
 
   return (
@@ -1185,9 +1217,7 @@ function UpgradeModal({
         alignItems: 'center',
         justifyContent: 'center',
         gap: 18,
-        background: 'rgba(7, 11, 25, 0.82)',
-        backdropFilter: 'blur(10px)',
-        WebkitBackdropFilter: 'blur(10px)',
+        background: 'rgba(11, 15, 31, 0.86)',
         pointerEvents: 'auto',
         animation: 'ag-fade-in 0.22s ease',
       }}
@@ -1242,11 +1272,17 @@ function UpgradeModal({
                   color: C.text,
                   background:
                     card.archetype === 'barrage'
-                      ? 'linear-gradient(165deg, rgba(8, 42, 62, 0.96), rgba(7, 11, 25, 0.98))'
+                      ? 'linear-gradient(165deg, rgba(92, 18, 28, 0.97), rgba(28, 12, 16, 0.98))'
                       : card.archetype === 'control'
-                        ? 'linear-gradient(165deg, rgba(18, 28, 68, 0.96), rgba(7, 11, 25, 0.98))'
-                        : 'linear-gradient(165deg, rgba(62, 32, 18, 0.96), rgba(7, 11, 25, 0.98))',
-                  border: `2px solid ${rarity.border}`,
+                        ? 'linear-gradient(165deg, rgba(8, 48, 68, 0.97), rgba(7, 16, 28, 0.98))'
+                        : 'linear-gradient(165deg, rgba(52, 24, 78, 0.97), rgba(22, 12, 36, 0.98))',
+                  border: `2px solid ${
+                    card.archetype === 'barrage'
+                      ? 'rgba(255, 176, 92, 0.82)'
+                      : card.archetype === 'control'
+                        ? 'rgba(125, 232, 255, 0.78)'
+                        : 'rgba(214, 164, 255, 0.8)'
+                  }`,
                   outline: '2px solid #050814',
                   boxShadow: `4px 5px 0 #050814, 0 0 ${hovering ? 36 : 18}px ${rarity.glow}, inset 0 1px 0 rgba(255,255,255,0.08)`,
                   transform: hovering ? 'translateY(-8px) scale(1.05) rotate(-1.2deg)' : 'translateY(0) scale(1)',
@@ -1271,9 +1307,9 @@ function UpgradeModal({
                       fontWeight: 900,
                       fontStyle: 'italic',
                       letterSpacing: '0.03em',
-                      color: hovering ? '#050814' : C.text,
-                      background: hovering ? C.gold : 'rgba(7, 11, 25, 0.94)',
-                      border: `2px solid #050814`,
+                      color: hovering ? '#1A1204' : '#FFF6DC',
+                      background: hovering ? 'linear-gradient(120deg, #FFE7A8, #FFD166)' : 'rgba(11, 15, 31, 0.96)',
+                      border: `1px solid ${hovering ? '#FFF1C2' : 'rgba(255, 209, 102, 0.7)'}`,
                       boxShadow: hovering ? `0 0 18px rgba(255, 209, 102, 0.55)` : '2px 2px 0 #050814',
                     }}
                   >
@@ -1425,6 +1461,20 @@ function UpgradeModal({
   );
 }
 
+function deriveRank(hud: HudSnapshotV3): { rank: 'S' | 'A' | 'B' | 'C'; tone: string } {
+  const cleared = hud.waveIndex >= hud.totalWaves;
+  if ((cleared && hud.score >= 3500) || hud.score >= 6000 || hud.maxCombo >= 28) {
+    return { rank: 'S', tone: '#FFD166' };
+  }
+  if (cleared || hud.score >= 2500 || hud.maxCombo >= 16) {
+    return { rank: 'A', tone: '#7DE8FF' };
+  }
+  if (hud.waveIndex >= 2 || hud.score >= 900 || hud.kills >= 12) {
+    return { rank: 'B', tone: '#D6A4FF' };
+  }
+  return { rank: 'C', tone: '#FF8AA8' };
+}
+
 function deriveBuildTitle(owned: UpgradeCardOption[], grazeCount: number, maxCombo: number): string {
   const barrage = owned.filter((c) => c.archetype === 'barrage').length;
   const control = owned.filter((c) => c.archetype === 'control').length;
@@ -1450,12 +1500,12 @@ function GameOverCard({
   const owned = hud.ownedUpgrades;
   const maxCombo = hud.maxCombo;
   const title = deriveBuildTitle(owned, hud.grazeCount, maxCombo);
+  const rank = deriveRank(hud);
   const stats = [
-    { label: '总分', value: hud.score.toLocaleString('zh-CN'), color: C.gold },
     { label: '抵达波次', value: `第 ${hud.waveIndex}/${hud.totalWaves} 波`, color: C.cyan },
+    { label: '击败敌人', value: String(hud.kills), color: C.text },
     { label: '最高连击', value: String(maxCombo), color: C.purple },
-    { label: '擦弹次数', value: String(hud.grazeCount), color: C.gold },
-    { label: '总击杀', value: String(hud.kills), color: C.text },
+    { label: '总分', value: hud.score.toLocaleString('zh-CN'), color: C.gold },
   ];
   return (
     <div
@@ -1466,9 +1516,7 @@ function GameOverCard({
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
-        background: 'rgba(7, 11, 25, 0.78)',
-        backdropFilter: 'blur(10px)',
-        WebkitBackdropFilter: 'blur(10px)',
+        background: 'rgba(11, 15, 31, 0.86)',
         pointerEvents: 'auto',
         animation: 'ag-fade-in 0.3s ease',
       }}
@@ -1480,24 +1528,43 @@ function GameOverCard({
           maxHeight: 'calc(100vh - 24px)',
           overflowY: 'auto',
           padding: 'clamp(16px, 3vw, 26px)',
-          borderColor: 'rgba(255, 42, 95, 0.4)',
+          borderColor: 'rgba(255, 209, 102, 0.42)',
+          background: 'linear-gradient(180deg, rgba(18, 16, 42, 0.96), rgba(11, 15, 31, 0.95))',
         }}
       >
-        <div style={{ textAlign: 'center', marginBottom: 20 }}>
-          <div style={{ ...labelStyle, color: C.red }}>RUN COMPLETE · 法阵崩解</div>
+        <div style={{ textAlign: 'center', marginBottom: 18 }}>
+          <div style={{ ...labelStyle, color: '#F6E7B8' }}>BATTLE REPORT · 法阵战报</div>
+          <div
+            className="gm-rank-badge"
+            style={{
+              margin: '12px auto 8px',
+              width: 92,
+              height: 92,
+              borderRadius: '50%',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              fontSize: 46,
+              fontWeight: 900,
+              color: '#1A1204',
+              background: `radial-gradient(circle at 35% 30%, #FFF6DC, ${rank.tone} 58%, #8A5A12)`,
+              border: '2px solid rgba(255, 241, 194, 0.9)',
+              boxShadow: `0 0 28px ${rank.tone}88, inset 0 1px 0 rgba(255,255,255,0.55)`,
+              animation: 'gm-rank-in 0.55s cubic-bezier(0.2, 0.9, 0.25, 1) both',
+            }}
+          >
+            {rank.rank}
+          </div>
           <h2
             style={{
               margin: '6px 0 4px',
               fontSize: 26,
               fontWeight: 800,
               letterSpacing: '0.08em',
-              background: `linear-gradient(110deg, ${C.text}, ${C.gold}, ${C.red})`,
-              WebkitBackgroundClip: 'text',
-              backgroundClip: 'text',
-              color: 'transparent',
+              color: '#FFF4D2',
             }}
           >
-            本局战绩
+            本局战绩 · {rank.rank} 级
           </h2>
         </div>
 
@@ -1514,6 +1581,7 @@ function GameOverCard({
                     background: 'rgba(7, 11, 25, 0.62)',
                     border: '1px solid rgba(0, 240, 255, 0.16)',
                     gridColumn: stat.label === '总分' ? 'span 2' : undefined,
+                    borderColor: 'rgba(255, 209, 102, 0.22)',
                   }}
                 >
                   <div style={labelStyle}>{stat.label}</div>
@@ -1605,7 +1673,7 @@ function GameOverCard({
 
         <div style={{ display: 'flex', justifyContent: 'center', marginTop: 22 }}>
           <ActionButton onClick={onRestart} variant="primary" style={{ minWidth: 220 }}>
-            立即再战 (Enter)
+            立即再战
           </ActionButton>
         </div>
       </div>
@@ -1688,7 +1756,9 @@ export function HudOverlay({
               {Math.max(0, Math.ceil(hud.hp))} / {hud.maxHp}
             </span>
           </div>
-          <Bar value={hpRatio} color={`linear-gradient(90deg, ${C.red}, #FFB347)`} glow height={9} />
+          <div className="gm-hp-track">
+            <Bar value={hpRatio} color={`linear-gradient(90deg, #FF2A5F, #FFB347 70%, #FFE7A8)`} glow height={10} />
+          </div>
           <div style={{ marginTop: 7 }}>
             <ShieldDiamonds shield={hud.shield} maxShield={hud.maxShield} />
           </div>
@@ -1703,13 +1773,16 @@ export function HudOverlay({
             color={hud.ultReady ? `linear-gradient(90deg, ${C.gold}, #FFF1B8)` : `linear-gradient(90deg, ${C.cyan}, ${C.purple})`}
             glow={hud.ultReady}
             shimmer={hud.ultReady || hud.ultCharging}
-            height={7}
+            height={8}
           />
+          {hud.ultReady ? (
+            <div className="gm-ult-prompt">握拳蓄力 → 张掌奥义</div>
+          ) : null}
         </div>
 
         <div className="gm-panel gm-wave" style={{ textAlign: 'center' }}>
-          <div style={labelStyle}>WAVE</div>
-          <div className="gm-stat" style={{ marginTop: 2, fontFamily: MONO_STACK, fontSize: 18, fontWeight: 800, color: C.text }}>
+          <div className="gm-wave-badge">WAVE {hud.waveIndex}/{hud.totalWaves}</div>
+          <div className="gm-stat" style={{ marginTop: 4, fontFamily: MONO_STACK, fontSize: 18, fontWeight: 800, color: C.text }}>
             {hud.waveIndex}/{hud.totalWaves}
           </div>
           <div style={{ marginTop: 2, fontSize: 12, fontWeight: 700, color: C.cyan }}>{waveName}</div>
@@ -1723,7 +1796,7 @@ export function HudOverlay({
           <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between' }}>
             <span style={labelStyle}>SCORE</span>
             <span
-              className="gm-stat"
+              className="gm-stat gm-score-badge"
               style={{
                 fontFamily: MONO_STACK,
                 fontSize: 22,
@@ -1754,7 +1827,7 @@ export function HudOverlay({
             </span>
             <span
               key={hud.combo}
-              className={hud.combo > 0 ? 'gm-combo-badge gm-stat' : 'gm-stat'}
+              className={hud.combo > 0 ? 'gm-combo-badge gm-stat gm-combo-chip' : 'gm-stat gm-combo-chip'}
               style={{
                 fontSize: 11,
                 color: C.dim,
@@ -1872,9 +1945,7 @@ export function HudOverlay({
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
-            background: 'rgba(7, 11, 25, 0.72)',
-            backdropFilter: 'blur(10px)',
-            WebkitBackdropFilter: 'blur(10px)',
+            background: 'rgba(11, 15, 31, 0.86)',
             pointerEvents: 'auto',
           }}
         >

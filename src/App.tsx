@@ -208,33 +208,30 @@ export function App({ engine = null, showVideoPreview = false }: AppProps): Reac
     const unsubscribe = activeEngine.subscribe?.(
       (snapshot: HudSnapshot | HudSnapshotV2 | HudSnapshotV3) => {
         setHud(snapshot);
-        setDebug(activeEngine.getDebugSnapshot());
+        const next = snapshot as HudSnapshotV2;
+        if (next.inputMode === 'gesture' && next.activeGesture !== 'none') {
+          setUiInputMode('gesture');
+        }
       },
     );
-    return typeof unsubscribe === 'function' ? unsubscribe : undefined;
+    if (typeof unsubscribe === 'function') return unsubscribe;
+
+    const timer = window.setInterval(() => {
+      const nextHud =
+        activeEngine.getHudSnapshotV3?.() ??
+        activeEngine.getHudSnapshotV2?.() ??
+        activeEngine.getHudSnapshot();
+      setHud(nextHud);
+    }, 100);
+    return () => window.clearInterval(timer);
   }, [activeEngine]);
 
   React.useEffect(() => {
-    let rafId = 0;
-    let lastPollMs = 0;
-    const poll = (now: number): void => {
-      if (now - lastPollMs >= 100) {
-        lastPollMs = now;
-        const nextHud =
-          activeEngine.getHudSnapshotV3?.() ??
-          activeEngine.getHudSnapshotV2?.() ??
-          activeEngine.getHudSnapshot();
-        setHud(nextHud);
-        setDebug(activeEngine.getDebugSnapshot());
-        if (v2Hud.inputMode === 'gesture' && v2Hud.activeGesture !== 'none') {
-          setUiInputMode('gesture');
-        }
-      }
-      rafId = requestAnimationFrame(poll);
-    };
-    rafId = requestAnimationFrame(poll);
-    return () => cancelAnimationFrame(rafId);
-  }, [activeEngine, v2Hud.inputMode, v2Hud.activeGesture]);
+    const timer = window.setInterval(() => {
+      setDebug(activeEngine.getDebugSnapshot());
+    }, debugOpen ? 120 : 250);
+    return () => window.clearInterval(timer);
+  }, [activeEngine, debugOpen]);
 
   const beginTutorial = React.useCallback(() => {
     tutorialEverStartedRef.current = true;
@@ -481,25 +478,29 @@ export function App({ engine = null, showVideoPreview = false }: AppProps): Reac
   };
 
   const pipVisible = videoPreview && hud.cameraReady;
-  const pipStatus = debug.isHandTracked ? '追踪中' : debug.isTrackingGrace ? '缓冲' : '未检测到手';
+  const pipStatus = debug.isHandTracked ? '● 追踪中' : debug.isTrackingGrace ? '● 缓冲' : '● 未检测到手';
   const pipStatusColor = debug.isHandTracked ? '#2BFF9B' : debug.isTrackingGrace ? '#FFD166' : '#FF8AA8';
 
   React.useEffect(() => {
     if (!pipVisible) return;
     let rafId = 0;
-    const draw = (): void => {
-      const canvas = pipCanvasRef.current;
-      if (canvas) {
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          const preview = activeEngine.getHandPreview?.();
-          drawHandOverlay(
-            ctx,
-            canvas.width,
-            canvas.height,
-            preview?.landmarks ?? null,
-            Boolean(preview?.detected),
-          );
+    let lastDrawMs = 0;
+    const draw = (now: number): void => {
+      if (now - lastDrawMs >= 66) {
+        lastDrawMs = now;
+        const canvas = pipCanvasRef.current;
+        if (canvas) {
+          const ctx = canvas.getContext('2d');
+          if (ctx) {
+            const preview = activeEngine.getHandPreview?.();
+            drawHandOverlay(
+              ctx,
+              canvas.width,
+              canvas.height,
+              preview?.landmarks ?? null,
+              Boolean(preview?.detected),
+            );
+          }
         }
       }
       rafId = requestAnimationFrame(draw);

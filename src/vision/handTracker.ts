@@ -32,7 +32,37 @@ export interface HandTrackResult {
 
 export type Delegate = 'GPU' | 'CPU';
 
-const DETECT_INTERVAL_MS = 33;
+const DESKTOP_INTERVAL_MS = 33;
+const MOBILE_INTERVAL_MS = 45;
+const INFER_WIDTH = 256;
+const INFER_HEIGHT = 192;
+
+interface WorkerHand {
+  landmarks: Landmark2D[];
+  worldLandmarks: Landmark2D[] | null;
+  handedness: string;
+  score: number;
+}
+
+function isMobileViewport(): boolean {
+  return typeof window !== 'undefined' && window.innerWidth < 768;
+}
+
+function workerSupported(): boolean {
+  if (
+    typeof Worker === 'undefined' ||
+    typeof OffscreenCanvas === 'undefined' ||
+    typeof createImageBitmap !== 'function'
+  ) {
+    return false;
+  }
+  try {
+    const canvas = new OffscreenCanvas(1, 1);
+    return Boolean(canvas.getContext('webgl2') || canvas.getContext('webgl'));
+  } catch {
+    return false;
+  }
+}
 
 const assetUrl = (path: string): string => {
   const base = import.meta.env.BASE_URL ?? '/';
@@ -64,9 +94,15 @@ export class HandTracker {
   private lastAnchorX: number | null = null;
   private lastAnchorY: number | null = null;
   private delegateInUse: Delegate | null = null;
+  private worker: Worker | null = null;
+  private workerReady = false;
+  private inferBusy = false;
+  private lastInferMs = 0;
+  private useWorker = false;
+  private workerErrors = 0;
 
   get ready(): boolean {
-    return this.landmarker !== null;
+    return this.landmarker !== null || this.workerReady;
   }
 
   get delegate(): Delegate | null {
@@ -85,6 +121,93 @@ export class HandTracker {
   }
 
   private async create(): Promise<Delegate> {
+    if (workerSupported()) {
+      try {
+        return await this.createWorker();
+      } catch (err) {
+        console.warn('[handTracker] worker 初始化失败，回退主线程识别', err);
+        this.teardownWorker();
+      }
+    }
+    return this.createMainThread();
+  }
+
+  private createWorker(): Promise<Delegate> {
+    return new Promise((resolve, reject) => {
+      const worker = new Worker(new URL('./handWorker.ts', import.meta.url), { type: 'module' });
+      this.worker = worker;
+      const timer = window.setTimeout(() => {
+        reject(new Error('worker init timeout'));
+      }, 12000);
+      worker.onmessage = (event: MessageEvent) => {
+        const data = event.data as { type?: string; delegate?: Delegate; message?: string };
+        if (data.type === 'ready' && data.delegate) {
+          window.clearTimeout(timer);
+          this.workerReady = true;
+          this.useWorker = true;
+          this.delegateInUse = data.delegate;
+          worker.onmessage = (resultEvent: MessageEvent) => this.onWorkerMessage(resultEvent);
+          resolve(data.delegate);
+        } else if (data.type === 'error') {
+          window.clearTimeout(timer);
+          reject(new Error(data.message || 'worker init failed'));
+        }
+      };
+      worker.onerror = () => {
+        window.clearTimeout(timer);
+        reject(new Error('worker failed to start'));
+      };
+      const abs = (path: string): string => new URL(path, window.location.href).href;
+      worker.postMessage({
+        type: 'init',
+        wasmUrl: abs(assetUrl('mediapipe/wasm')),
+        cdnWasmUrl: CDN_WASM,
+        modelUrl: abs(assetUrl('mediapipe/models/hand_landmarker.task')),
+        cdnModelUrl: CDN_MODEL,
+      });
+    });
+  }
+
+  private onWorkerMessage(event: MessageEvent): void {
+    const data = event.data as {
+      type?: string;
+      inferMs?: number;
+      hands?: WorkerHand[];
+      message?: string;
+    };
+    this.inferBusy = false;
+    if (data.type === 'error') {
+      this.workerErrors += 1;
+      console.warn('[handTracker] worker 推理失败', data.message);
+      if (this.workerErrors >= 3) {
+        this.teardownWorker();
+        void this.createMainThread().catch((err: unknown) => {
+          console.warn('[handTracker] 主线程回退失败', err);
+        });
+      }
+      return;
+    }
+    if (data.type !== 'result') return;
+    this.workerErrors = 0;
+    this.lastInferMs = data.inferMs ?? 0;
+    this.applyHands(data.hands ?? []);
+  }
+
+  private teardownWorker(): void {
+    try {
+      this.worker?.postMessage({ type: 'close' });
+    } catch {
+      // worker may already be gone
+    }
+    this.worker?.terminate();
+    this.worker = null;
+    this.workerReady = false;
+    this.useWorker = false;
+    this.inferBusy = false;
+    this.workerErrors = 0;
+  }
+
+  private async createMainThread(): Promise<Delegate> {
     let fileset;
     try {
       fileset = await FilesetResolver.forVisionTasks(assetUrl('mediapipe/wasm'));
@@ -176,55 +299,95 @@ export class HandTracker {
     };
   }
 
-  /** 对 video 当前帧做推理（仅在画面时间前进且不超过约 30Hz 时执行）。 */
+  private detectIntervalMs(): number {
+    const base = isMobileViewport() ? MOBILE_INTERVAL_MS : DESKTOP_INTERVAL_MS;
+    if (!this.useWorker && this.lastInferMs > 0) {
+      return Math.max(base, Math.min(80, this.lastInferMs * 1.2));
+    }
+    return base;
+  }
+
+  private applyHands(hands: WorkerHand[]): void {
+    if (hands.length === 0) {
+      this.lastDetected = false;
+      this.lastLandmarks = null;
+      this.lastWorldLandmarks = null;
+      this.lastConfidence = 0;
+      this.lastHandedness = 'Unknown';
+      return;
+    }
+    const list = hands.map((hand) => hand.landmarks);
+    const idx = this.pickPrimaryHandIndex(list);
+    const chosen = hands[idx];
+    const hand = chosen?.landmarks;
+    this.lastDetected = !!hand && hand.length >= 21;
+    this.lastLandmarks = this.lastDetected ? hand.map((p) => ({ x: p.x, y: p.y, z: p.z })) : null;
+    this.lastWorldLandmarks =
+      this.lastDetected && chosen.worldLandmarks && chosen.worldLandmarks.length >= 21
+        ? chosen.worldLandmarks.map((p) => ({ x: p.x, y: p.y, z: p.z }))
+        : null;
+    this.lastConfidence = this.lastDetected ? Math.max(0, Math.min(1, chosen.score ?? 0.9)) : 0;
+    this.lastHandedness = this.lastDetected ? parseHandedness(chosen.handedness) : 'Unknown';
+    if (this.lastDetected && this.lastLandmarks) {
+      this.lastAnchorX = (this.lastLandmarks[0].x + this.lastLandmarks[9].x) * 0.5;
+      this.lastAnchorY = (this.lastLandmarks[0].y + this.lastLandmarks[9].y) * 0.5;
+    }
+  }
+
+  /** 对 video 当前帧做推理。Worker 忙碌时直接丢帧，绝不排队。 */
   detect(video: HTMLVideoElement, nowMs: number): HandTrackResult {
-    const reusable: HandTrackResult = {
-      fresh: false,
-      detected: this.lastDetected,
-      landmarks: this.lastLandmarks,
-      worldLandmarks: this.lastWorldLandmarks,
-      confidence: this.lastConfidence,
-      handedness: this.lastHandedness,
-      timestampMs: nowMs,
-    };
-    if (!this.landmarker || video.readyState < 2) return reusable;
-    if (nowMs - this.lastDetectMs < DETECT_INTERVAL_MS) return reusable;
+    const reusable = this.latest(nowMs);
+    if (video.readyState < 2) return reusable;
+    if (nowMs - this.lastDetectMs < this.detectIntervalMs()) return reusable;
     if (video.currentTime === this.lastVideoTime) return reusable;
 
+    if (this.useWorker && this.worker) {
+      if (this.inferBusy) return reusable;
+      this.lastDetectMs = nowMs;
+      this.lastVideoTime = video.currentTime;
+      this.inferBusy = true;
+      void createImageBitmap(video, {
+        resizeWidth: INFER_WIDTH,
+        resizeHeight: INFER_HEIGHT,
+        resizeQuality: 'low',
+      })
+        .then((bitmap) => {
+          if (!this.worker || !this.useWorker) {
+            bitmap.close();
+            this.inferBusy = false;
+            return;
+          }
+          this.worker.postMessage({ type: 'frame', bitmap, timestampMs: nowMs }, [bitmap]);
+        })
+        .catch(() => {
+          this.inferBusy = false;
+        });
+      return reusable;
+    }
+
+    if (!this.landmarker) return reusable;
     this.lastDetectMs = nowMs;
     this.lastVideoTime = video.currentTime;
+    const started = performance.now();
     try {
       const result = this.landmarker.detectForVideo(video, nowMs);
       const list = result.landmarks ?? [];
-      if (list.length === 0) {
-        this.lastDetected = false;
-        this.lastLandmarks = null;
-        this.lastWorldLandmarks = null;
-        this.lastConfidence = 0;
-        this.lastHandedness = 'Unknown';
-        // 短暂丢手时保留锚点，方便 280ms 内重新锁定同一只手
-      } else {
-        const idx = this.pickPrimaryHandIndex(list);
-        const hand = list[idx];
-        const worldHand = result.worldLandmarks?.[idx];
-        const handedCategory = result.handednesses?.[idx]?.[0];
-        this.lastDetected = !!hand && hand.length >= 21;
-        this.lastLandmarks = this.lastDetected ? hand.map((p) => ({ x: p.x, y: p.y, z: p.z })) : null;
-        this.lastWorldLandmarks =
-          this.lastDetected && worldHand && worldHand.length >= 21
-            ? worldHand.map((p) => ({ x: p.x, y: p.y, z: p.z }))
-            : null;
-        this.lastConfidence = this.lastDetected ? Math.max(0, Math.min(1, handedCategory?.score ?? 0.9)) : 0;
-        this.lastHandedness = this.lastDetected ? parseHandedness(handedCategory?.categoryName) : 'Unknown';
-        if (this.lastDetected && this.lastLandmarks) {
-          this.lastAnchorX = (this.lastLandmarks[0].x + this.lastLandmarks[9].x) * 0.5;
-          this.lastAnchorY = (this.lastLandmarks[0].y + this.lastLandmarks[9].y) * 0.5;
-        }
-      }
+      const hands: WorkerHand[] = list.map((landmarks, idx) => {
+        const world = result.worldLandmarks?.[idx];
+        const category = result.handednesses?.[idx]?.[0];
+        return {
+          landmarks: landmarks.map((p) => ({ x: p.x, y: p.y, z: p.z })),
+          worldLandmarks: world ? world.map((p) => ({ x: p.x, y: p.y, z: p.z })) : null,
+          handedness: category?.categoryName ?? '',
+          score: category?.score ?? 0.9,
+        };
+      });
+      this.applyHands(hands);
     } catch (err) {
       console.warn('[handTracker] detectForVideo 失败', err);
       return reusable;
     }
+    this.lastInferMs = performance.now() - started;
     return {
       fresh: true,
       detected: this.lastDetected,
@@ -249,6 +412,7 @@ export class HandTracker {
   }
 
   close(): void {
+    this.teardownWorker();
     this.landmarker?.close();
     this.landmarker = null;
     this.initPromise = null;

@@ -6,6 +6,7 @@
  * - Boss P2 护盾水晶 50% 减伤 + 精英/清屏分级顿帧（25ms / 40ms）
  */
 import type { GameConfigV2, InputFrame } from '../types/game';
+import { particleCap, shockwaveCap, sparkCap } from './perfCaps';
 import {
   addCombo,
   getComboMultiplier,
@@ -189,7 +190,7 @@ export function castUltimate(world: World, cfg: GameConfigV2, force = false): bo
     const dist = Math.hypot(b.x - p.x, b.y - p.y);
     if (dist <= effectiveRadius + b.r) {
       clearedCount += 1;
-      if (world.particles.length < 240) {
+      if (world.particles.length < particleCap()) {
         world.particles.push({
           x: b.x,
           y: b.y,
@@ -342,7 +343,7 @@ export function resolveCombat(world: World, cfg: GameConfigV2, input: InputFrame
         world.tutorial.castHits += 1;
       }
 
-      if (world.hitSparks.length < 36) {
+      if (world.hitSparks.length < sparkCap()) {
         world.hitSparks.push({
           x: b.x,
           y: b.y,
@@ -352,7 +353,7 @@ export function resolveCombat(world: World, cfg: GameConfigV2, input: InputFrame
           size: b.golden ? 13 : 11,
         });
       }
-      if (world.shockwaves.length < 28) {
+      if (world.shockwaves.length < shockwaveCap()) {
         world.shockwaves.push({
           x: b.x,
           y: b.y,
