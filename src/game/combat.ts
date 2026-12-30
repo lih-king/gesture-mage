@@ -14,6 +14,9 @@ import {
   pushFloatingText,
   spawnBurst,
   spawnDrop,
+  spawnSparkStreaks,
+  triggerImpactFrame,
+  triggerUltCutIn,
   type Enemy,
   type World,
 } from './world';
@@ -44,18 +47,32 @@ function applyDamageToEnemy(
   e.flashMs = cfg.feedback.hitFlashMs;
 
   if (!isUlt) {
+    const crit = finalDmg >= 20;
     pushFloatingText(
       world,
       hitX + (Math.random() - 0.5) * 14,
       hitY - 10,
       shieldedBoss ? `${finalDmg}🛡` : `${finalDmg}`,
-      shieldedBoss ? '#93c5fd' : finalDmg >= 20 ? '#fde047' : '#e0f2fe',
-      finalDmg >= 20 ? 1.1 : 0.92,
+      shieldedBoss ? '#93c5fd' : crit ? '#fde047' : '#e0f2fe',
+      crit ? 1.18 : 0.98,
       0.55,
+      true,
     );
+    if (crit) {
+      pushFloatingText(world, hitX + 10, hitY - 28, 'CRITICAL!!', '#fff7c2', 1.28, 0.64, true);
+    }
   }
 
   return e.hp <= 0;
+}
+
+function noteComboCallout(world: World, before: number): void {
+  const crossed =
+    (before < 5 && world.combo >= 5) ||
+    (before < 15 && world.combo >= 15) ||
+    (before < 30 && world.combo >= 30);
+  if (!crossed) return;
+  pushFloatingText(world, world.player.x, world.player.y - 46, 'COMBO!', '#ffe08a', 1.28, 0.7, true);
 }
 
 function handleEnemyKilled(world: World, cfg: GameConfigV2, e: Enemy): void {
@@ -90,6 +107,7 @@ function handleEnemyKilled(world: World, cfg: GameConfigV2, e: Enemy): void {
 
   const burstCount = e.role === 'boss' ? 42 : e.role === 'crystal' || e.role === 'dasher' ? 20 : 14;
   spawnBurst(world, e.x, e.y, burstCount, e.role === 'boss' ? 480 : 320, 0.55, color, e.role === 'boss' ? 4.5 : 3.5);
+  spawnSparkStreaks(world, e.x, e.y, e.role === 'boss' ? 18 : 10, e.role === 'boss' ? 560 : 380, color);
 
   if (e.role === 'boss') {
     // 击败 Boss：清理剩余水晶与敌弹，大号庆祝浮字
@@ -105,16 +123,19 @@ function handleEnemyKilled(world: World, cfg: GameConfigV2, e: Enemy): void {
       color: '#f472b6',
     });
     world.hitstopMs = cfg.hitstopMs.fistClear;
+    triggerImpactFrame(world, 34);
     world.shakeMs = cfg.feedback.screenShakeMs * 1.8;
-    pushFloatingText(world, e.x, e.y - 20, `BOSS 击破! +${gained}`, '#fde047', 1.5, 1.4);
+    pushFloatingText(world, e.x, e.y - 20, `BOSS 击破! +${gained}`, '#fde047', 1.5, 1.4, true);
     spawnDrop(world, e.x - 24, e.y, 'shield');
     spawnDrop(world, e.x + 24, e.y, 'frenzy');
   } else if (e.role === 'crystal') {
     world.hitstopMs = Math.max(world.hitstopMs, cfg.hitstopMs.eliteKill);
-    pushFloatingText(world, e.x, e.y - 16, '护盾水晶击破!', '#38bdf8', 1.15, 0.95);
+    triggerImpactFrame(world, 34);
+    pushFloatingText(world, e.x, e.y - 16, '护盾水晶击破!', '#38bdf8', 1.15, 0.95, true);
     spawnDrop(world, e.x, e.y, 'energy');
   } else if (e.role === 'dasher' || e.type === 'spinner') {
     world.hitstopMs = Math.max(world.hitstopMs, cfg.hitstopMs.eliteKill);
+    triggerImpactFrame(world, 34);
     if (Math.random() < 0.55) spawnDrop(world, e.x, e.y);
   } else if (Math.random() < 0.28) {
     spawnDrop(world, e.x, e.y);
@@ -201,9 +222,20 @@ export function castUltimate(world: World, cfg: GameConfigV2, force = false): bo
     maxLife: 0.7,
     color: frostStacks > 0 ? '#38bdf8' : undefined,
   });
+  world.shockwaves.push({
+    x: p.x,
+    y: p.y,
+    radius: 0,
+    maxRadius: maxRadius * 0.72,
+    life: 0.52,
+    maxLife: 0.52,
+    color: frostStacks > 0 ? '#67e8f9' : '#facc15',
+  });
   spawnBurst(world, p.x, p.y, 44, 680, 0.6, frostStacks > 0 ? '#67e8f9' : '#9bf6ff', 3);
+  spawnSparkStreaks(world, p.x, p.y, 22, 720, frostStacks > 0 ? '#e0f2fe' : '#fff7c2');
   world.shakeMs = cfg.feedback.screenShakeMs * 1.6;
-  world.hitstopMs = cfg.hitstopMs.fistClear;
+  world.hitstopMs = 45;
+  triggerUltCutIn(world);
   world.events.push({ type: 'ult', x: p.x, y: p.y });
   return true;
 }
@@ -317,9 +349,21 @@ export function resolveCombat(world: World, cfg: GameConfigV2, input: InputFrame
           life: 0.16,
           maxLife: 0.16,
           color: b.golden ? '#facc15' : '#00e5ff',
-          size: b.golden ? 11 : 9,
+          size: b.golden ? 13 : 11,
         });
       }
+      if (world.shockwaves.length < 28) {
+        world.shockwaves.push({
+          x: b.x,
+          y: b.y,
+          radius: 0,
+          maxRadius: 26,
+          life: 0.18,
+          maxLife: 0.18,
+          color: b.golden ? '#facc15' : '#67e8f9',
+        });
+      }
+      const comboBefore = world.combo;
       const dead = applyDamageToEnemy(world, cfg, e, b.dmg, b.x, b.y);
       world.ultCharge = Math.min(cfg.player.ultMaxCharge, world.ultCharge + cfg.player.chargePerHit);
       spawnBurst(world, b.x, b.y, 4, 160, 0.25, b.golden ? '#fde047' : '#9bf6ff', 2.5);
@@ -329,6 +373,7 @@ export function resolveCombat(world: World, cfg: GameConfigV2, input: InputFrame
         world.enemies.splice(j, 1);
         handleEnemyKilled(world, cfg, e);
       }
+      noteComboCallout(world, comboBefore);
 
       // 连锁电弧
       triggerChainArc(world, cfg, e, b.dmg);
@@ -369,7 +414,9 @@ export function resolveCombat(world: World, cfg: GameConfigV2, input: InputFrame
     if (!b.grazed && circlesHit(b.x, b.y, bulletR, p.x, p.y, grazeR)) {
       b.grazed = true;
       world.grazeCount += 1;
+      const comboBefore = world.combo;
       addCombo(world, cfg, 1);
+      noteComboCallout(world, comboBefore);
       const mult = getComboMultiplier(world.combo);
       world.score += Math.round(15 * mult);
       const grazeBonusCharge = 4 + grazeStacks * ((0.6 / baseCdSec) * cfg.player.ultMaxCharge);

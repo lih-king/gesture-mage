@@ -10,6 +10,27 @@
  * 8. 绝对顶层敌方弹幕预渲染印章（红玉 orb / 琥珀晶针 shard / 品红星芒 fireball，统一 55% #FFFFFF 白芯 + 1.5px 暗描边）
  */
 import type { ActiveGestureV3, GameConfigV2, GesturePose, InputFrame } from '../types/game';
+import {
+  drawAnimeBolt,
+  drawAnimeSky,
+  drawBossDomainRing,
+  drawCelMage,
+  drawChargeSuction,
+  drawChargeVignette,
+  drawComicText,
+  drawImpactFrame,
+  drawInkShockwave,
+  drawJaggedAura,
+  drawMagicCircle,
+  drawManaEmbers,
+  drawScarfTrail,
+  drawSpeedlines,
+  drawStarBurst,
+  drawUltCutIn,
+  drawUltSpeedlines,
+  getMoveSpeed,
+  tickAnimeVfx,
+} from './animeVfx';
 import { getUpgradeCount, type Drop, type Enemy, type EnemyBulletKind, type World } from './world';
 
 export interface RenderInfo {
@@ -171,31 +192,13 @@ function getEnemyBulletStamp(kind: EnemyBulletKind, ringColor: string, radius: n
 
 // ---------- Layer 1：深空低饱和背景 ----------
 function drawBackground(ctx: CanvasRenderingContext2D, w: number, h: number, t: number): void {
-  const bg = ctx.createRadialGradient(w * 0.5, h * 0.44, 30, w * 0.5, h * 0.5, Math.max(w, h) * 0.82);
-  bg.addColorStop(0, '#0a1024');
-  bg.addColorStop(0.55, '#050814');
-  bg.addColorStop(1, '#02040a');
-  ctx.fillStyle = bg;
-  ctx.fillRect(-20, -20, w + 40, h + 40);
-
-  ctx.strokeStyle = 'rgba(148, 163, 184, 0.055)';
-  ctx.lineWidth = 1;
-  const step = 56;
-  ctx.beginPath();
-  for (let x = 0; x <= w; x += step) {
-    ctx.moveTo(x, 0);
-    ctx.lineTo(x, h);
-  }
-  for (let y = 0; y <= h; y += step) {
-    ctx.moveTo(0, y);
-    ctx.lineTo(w, y);
-  }
-  ctx.stroke();
+  drawAnimeSky(ctx, w, h, t);
+  drawManaEmbers(ctx);
 
   ctx.save();
   ctx.translate(w / 2, h / 2);
   ctx.rotate(t * 0.05);
-  ctx.strokeStyle = 'rgba(148, 163, 184, 0.08)';
+  ctx.strokeStyle = 'rgba(167, 139, 250, 0.1)';
   ctx.lineWidth = 1.2;
   const R = Math.min(w, h) * 0.34;
   for (const k of [1, 0.82, 0.52]) {
@@ -295,7 +298,6 @@ function drawPlayerBullets(ctx: CanvasRenderingContext2D, world: World): void {
     ctx.translate(b.x, b.y);
     ctx.rotate(angle);
 
-    // 12px 渐隐尾迹（贯穿射线拉长星轨）
     const tailLen = b.pierceStyle ? 26 : 14;
     ctx.fillStyle = tailColor;
     ctx.beginPath();
@@ -305,36 +307,18 @@ function drawPlayerBullets(ctx: CanvasRenderingContext2D, world: World): void {
     ctx.closePath();
     ctx.fill();
 
-    // 贯穿射线：4px 半透明青光束 + 1px 浅青中心线
     if (b.pierceStyle) {
       ctx.strokeStyle = primary;
-      ctx.globalAlpha = 0.48;
+      ctx.globalAlpha = 0.55;
       ctx.lineWidth = 4;
       ctx.beginPath();
       ctx.moveTo(0, -10);
       ctx.lineTo(0, tailLen);
       ctx.stroke();
-
-      ctx.strokeStyle = '#a5f3fc';
-      ctx.globalAlpha = 0.6;
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(0, -10);
-      ctx.lineTo(0, tailLen * 0.85);
-      ctx.stroke();
+      ctx.globalAlpha = 1;
     }
 
-    // 3×16px 细长菱形光箭（alpha 0.50，无白芯，无暗描边）
-    ctx.globalAlpha = b.golden ? 0.58 : 0.5;
-    ctx.fillStyle = primary;
-    ctx.beginPath();
-    ctx.moveTo(0, -10);
-    ctx.lineTo(3.6, -1);
-    ctx.lineTo(0, 6);
-    ctx.lineTo(-3.6, -1);
-    ctx.closePath();
-    ctx.fill();
-
+    drawAnimeBolt(ctx, !!b.golden, !!b.pierceStyle);
     ctx.restore();
   }
   ctx.restore();
@@ -430,7 +414,7 @@ function drawDasherSilhouette(ctx: CanvasRenderingContext2D, r: number, wingSpre
 }
 
 function drawEnemy(ctx: CanvasRenderingContext2D, e: Enemy, world: World): void {
-  const flashing = e.flashMs > 0;
+  const flashing = e.flashMs >= 48;
   const frozen = world.frostFreezeSec > 0 && e.role !== 'dummy';
   const t = world.elapsedSec;
   const windup =
@@ -522,6 +506,10 @@ function drawEnemy(ctx: CanvasRenderingContext2D, e: Enemy, world: World): void 
     ctx.beginPath();
     ctx.ellipse(ex, ey, e.radius * (0.19 - windup * 0.05), e.radius * 0.09, aimToPlayer + Math.PI / 2, 0, TAU);
     ctx.fill();
+
+    if (p2) {
+      drawBossDomainRing(ctx, e.radius, t);
+    }
 
     if (world.enemies.some((other) => other.role === 'crystal')) {
       ctx.strokeStyle = 'rgba(56, 189, 248, 0.8)';
@@ -692,6 +680,21 @@ function drawEnemy(ctx: CanvasRenderingContext2D, e: Enemy, world: World): void 
   }
   ctx.restore();
 
+  if (!flashing) {
+    ctx.save();
+    ctx.translate(e.x, e.y);
+    ctx.fillStyle = 'rgba(5, 8, 20, 0.28)';
+    ctx.beginPath();
+    ctx.ellipse(e.radius * 0.16, e.radius * 0.2, e.radius * 0.72, e.radius * 0.5, 0.35, 0, TAU);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(-e.radius * 0.12, -e.radius * 0.16, e.radius * 0.72, Math.PI * 1.05, Math.PI * 1.62);
+    ctx.stroke();
+    ctx.restore();
+  }
+
   if (windup > 0) {
     drawWindupRing(ctx, e.x, e.y, e.radius, windup, e.type === 'spinner' ? '#FFB800' : '#FF2A5F');
   }
@@ -748,7 +751,7 @@ function drawPlayer(ctx: CanvasRenderingContext2D, world: World, cfg: GameConfig
   const p = world.player;
   const t = world.elapsedSec;
   const blinking = p.invulnSec > 0 && Math.floor(p.invulnSec * 12) % 2 === 0;
-  const flash = p.flashMs > 0;
+  const flash = p.flashMs >= cfg.feedback.hitFlashMs * 3 - 20;
   const r = cfg.player.hitRadiusPx;
   const overdrive = getUpgradeCount(world, 'overdrive_combo') > 0 && world.combo >= 15;
   const frenzy = world.frenzySec > 0;
@@ -756,31 +759,41 @@ function drawPlayer(ctx: CanvasRenderingContext2D, world: World, cfg: GameConfig
   const chargeRatio = info.ultChargeHoldRatio ?? 0;
   const readyToRelease = !!info.ultReadyToRelease;
 
+  drawMagicCircle(ctx, p.x, p.y, r + 8, t, ultCharging);
+  drawScarfTrail(ctx, ultCharging);
+  if (ultCharging) drawChargeSuction(ctx, p.x, p.y, t, chargeRatio);
+
   ctx.save();
   ctx.translate(p.x, p.y);
   if (blinking) ctx.globalAlpha = 0.45;
 
+  if (ultCharging) drawJaggedAura(ctx, r + 10, t, readyToRelease);
+
   if (world.muzzleFlashMs > 0) {
-    const mfAlpha = (world.muzzleFlashMs / 85) * 0.65;
+    const mfAlpha = (world.muzzleFlashMs / 85) * 0.75;
     const mx = Math.cos(world.muzzleAngle) * (r + 16);
     const my = Math.sin(world.muzzleAngle) * (r + 16);
     ctx.save();
     ctx.translate(mx, my);
     ctx.rotate(t * 9);
     ctx.strokeStyle = overdrive || frenzy ? `rgba(250, 204, 21, ${mfAlpha})` : `rgba(0, 229, 255, ${mfAlpha})`;
-    ctx.lineWidth = 1.4;
+    ctx.lineWidth = 1.6;
     drawHexagram(ctx, 9);
     ctx.restore();
   }
 
-  ctx.strokeStyle = 'rgba(253, 224, 71, 0.14)';
+  ctx.strokeStyle = 'rgba(253, 224, 71, 0.16)';
   ctx.lineWidth = 1;
   ctx.beginPath();
   ctx.arc(0, 0, r * cfg.grazeRadiusMultiplier, 0, TAU);
   ctx.stroke();
 
   if (world.shield > 0) {
-    ctx.strokeStyle = 'rgba(52, 211, 153, 0.78)';
+    ctx.strokeStyle = '#050814';
+    ctx.lineWidth = 3.4;
+    drawPolygonPath(ctx, 6, r + 19);
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(52, 211, 153, 0.9)';
     ctx.lineWidth = 2;
     drawPolygonPath(ctx, 6, r + 19);
     ctx.stroke();
@@ -827,9 +840,12 @@ function drawPlayer(ctx: CanvasRenderingContext2D, world: World, cfg: GameConfig
 
     if (readyToRelease) {
       ctx.fillStyle = '#fef08a';
-      ctx.font = '700 12px system-ui, sans-serif';
+      ctx.font = 'italic 800 12px system-ui, sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText('🖐 张掌释放!', 0, -r - 30);
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = '#050814';
+      ctx.strokeText('🖐 张掌释放!', 0, -r - 34);
+      ctx.fillText('🖐 张掌释放!', 0, -r - 34);
     }
   } else if (info.ultReady) {
     ctx.lineWidth = 1.5;
@@ -841,22 +857,7 @@ function drawPlayer(ctx: CanvasRenderingContext2D, world: World, cfg: GameConfig
     ctx.setLineDash([]);
   }
 
-  const body = ctx.createRadialGradient(0, 0, 1, 0, 0, r + 5);
-  body.addColorStop(0, '#ffffff');
-  body.addColorStop(0.45, flash ? '#ffb3c1' : overdrive ? '#fef08a' : '#8ff6ff');
-  body.addColorStop(1, flash ? '#ff4d6d' : frenzy ? '#f59e0b' : '#6d4aff');
-  ctx.fillStyle = body;
-  ctx.beginPath();
-  ctx.arc(0, 0, r + 5, 0, TAU);
-  ctx.fill();
-
-  ctx.fillStyle = flash ? '#ffffff' : '#5b34d6';
-  ctx.beginPath();
-  ctx.moveTo(-r - 4, -r + 1);
-  ctx.lineTo(r + 4, -r + 1);
-  ctx.lineTo(1, -r - 16);
-  ctx.closePath();
-  ctx.fill();
+  drawCelMage(ctx, 24, flash, overdrive, frenzy);
 
   if (info.input.holdPosition && info.input.source === 'gesture') {
     ctx.strokeStyle = '#ffcc55';
@@ -933,6 +934,7 @@ export function renderWorld(
   dpr: number,
 ): void {
   const { width: W, height: H } = world;
+  tickAnimeVfx(world);
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, W, H);
   ctx.save();
@@ -942,8 +944,18 @@ export function renderWorld(
     ctx.translate((Math.random() - 0.5) * s * 2, (Math.random() - 0.5) * s * 2);
   }
 
+  if (world.impactFrameMs > 0 && world.phase === 'playing') {
+    drawImpactFrame(ctx, world);
+    ctx.restore();
+    return;
+  }
+
   // Layer 1：深空背景
   drawBackground(ctx, W, H, world.elapsedSec);
+  const moveSpeed = getMoveSpeed();
+  if (world.phase === 'playing' && moveSpeed > 220) {
+    drawSpeedlines(ctx, W, H, Math.min(1, (moveSpeed - 220) / 420), world.elapsedSec);
+  }
   drawTutorialBeacon(ctx, world);
 
   // Layer 2：地面冲锋红毯预警（压脚下）
@@ -990,15 +1002,8 @@ export function renderWorld(
     const sz = sp.size * (1.25 - alpha * 0.4);
     ctx.save();
     ctx.translate(sp.x, sp.y);
-    ctx.globalAlpha = alpha * 0.85;
-    ctx.strokeStyle = sp.color;
-    ctx.lineWidth = 1.6;
-    ctx.beginPath();
-    ctx.moveTo(-sz, 0);
-    ctx.lineTo(sz, 0);
-    ctx.moveTo(0, -sz);
-    ctx.lineTo(0, sz);
-    ctx.stroke();
+    ctx.globalAlpha = alpha;
+    drawStarBurst(ctx, sz, sp.color);
     ctx.restore();
   }
 
@@ -1007,45 +1012,71 @@ export function renderWorld(
     ctx.save();
     ctx.translate(s.x, s.y);
     if (s.color === '#38bdf8') {
-      // 霜冻新星：空心六边形扩散环（低遮挡）
-      ctx.globalAlpha = alpha * 0.45;
+      ctx.globalAlpha = alpha * 0.55;
+      ctx.strokeStyle = '#050814';
+      ctx.lineWidth = 3.4;
+      drawPolygonPath(ctx, 6, s.radius);
+      ctx.stroke();
       ctx.strokeStyle = '#A5F3FC';
       ctx.lineWidth = 2.2;
       drawPolygonPath(ctx, 6, s.radius);
       ctx.stroke();
     } else {
-      // 大招冲击波：外层实线圆环 + 内层渐变环 + 旋转六芒法阵
-      ctx.globalAlpha = alpha * 0.78;
-      ctx.strokeStyle = s.color ? s.color : '#a855f7';
-      ctx.lineWidth = 4;
-      ctx.beginPath();
-      ctx.arc(0, 0, s.radius, 0, TAU);
-      ctx.stroke();
+      drawInkShockwave(ctx, s.radius, s.color ? s.color : '#a855f7', alpha * 0.9, s.maxRadius > 140 ? 4.2 : 2.2);
 
       if (s.maxRadius > 140) {
-        ctx.globalAlpha = alpha * 0.25;
+        ctx.globalAlpha = alpha * 0.28;
         ctx.strokeStyle = '#00E5FF';
-        ctx.lineWidth = 14;
+        ctx.lineWidth = 10;
         ctx.beginPath();
         ctx.arc(0, 0, Math.max(2, s.radius - 10), 0, TAU);
         ctx.stroke();
 
         ctx.rotate(world.elapsedSec * 2.2);
-        ctx.globalAlpha = alpha * 0.55;
+        ctx.globalAlpha = alpha * 0.7;
+        ctx.strokeStyle = '#050814';
+        ctx.lineWidth = 3.2;
+        drawHexagram(ctx, s.radius * 0.8);
         ctx.strokeStyle = '#FACC15';
         ctx.lineWidth = 1.8;
         drawHexagram(ctx, s.radius * 0.8);
+        ctx.rotate(-world.elapsedSec * 3.4);
+        ctx.strokeStyle = '#67e8f9';
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.arc(0, 0, s.radius * 0.62, 0, TAU);
+        ctx.stroke();
       }
     }
     ctx.restore();
   }
 
   for (const pt of world.particles) {
-    ctx.globalAlpha = Math.max(0, Math.min(1, pt.life / pt.maxLife)) * 0.78;
-    ctx.fillStyle = pt.color;
-    ctx.beginPath();
-    ctx.arc(pt.x, pt.y, pt.size, 0, TAU);
-    ctx.fill();
+    const alpha = Math.max(0, Math.min(1, pt.life / pt.maxLife)) * 0.82;
+    const spd = Math.hypot(pt.vx, pt.vy);
+    ctx.globalAlpha = alpha;
+    if (spd > 90) {
+      const nx = pt.vx / spd;
+      const ny = pt.vy / spd;
+      const len = Math.min(16, 5 + spd * 0.018);
+      ctx.strokeStyle = '#050814';
+      ctx.lineWidth = pt.size + 1.4;
+      ctx.beginPath();
+      ctx.moveTo(pt.x, pt.y);
+      ctx.lineTo(pt.x - nx * len, pt.y - ny * len);
+      ctx.stroke();
+      ctx.strokeStyle = pt.color;
+      ctx.lineWidth = pt.size;
+      ctx.beginPath();
+      ctx.moveTo(pt.x, pt.y);
+      ctx.lineTo(pt.x - nx * len, pt.y - ny * len);
+      ctx.stroke();
+    } else {
+      ctx.fillStyle = pt.color;
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, pt.size, 0, TAU);
+      ctx.fill();
+    }
   }
   ctx.restore();
   ctx.globalAlpha = 1;
@@ -1058,12 +1089,22 @@ export function renderWorld(
   ctx.textBaseline = 'middle';
   for (const ft of world.floatingTexts) {
     const alpha = Math.max(0, Math.min(1, ft.life / ft.maxLife));
-    ctx.globalAlpha = alpha;
-    ctx.font = `700 ${Math.round(13 * ft.scale)}px system-ui, -apple-system, sans-serif`;
-    ctx.fillStyle = ft.color;
-    ctx.fillText(ft.text, ft.x, ft.y);
+    if (ft.comic) {
+      drawComicText(ctx, ft.text, ft.x, ft.y, ft.scale, ft.color, alpha, ft.life / ft.maxLife);
+    } else {
+      ctx.globalAlpha = alpha;
+      ctx.font = `700 ${Math.round(13 * ft.scale)}px system-ui, -apple-system, sans-serif`;
+      ctx.fillStyle = ft.color;
+      ctx.fillText(ft.text, ft.x, ft.y);
+    }
   }
   ctx.globalAlpha = 1;
+
+  if (info.ultCharging && world.phase === 'playing') {
+    drawChargeVignette(ctx, W, H, info.ultChargeHoldRatio ?? 0);
+  }
+  drawUltSpeedlines(ctx, world);
+  drawUltCutIn(ctx, world);
 
   if (world.frostFreezeSec > 0 && world.phase === 'playing') {
     const a = Math.min(0.28, (world.frostFreezeSec / 2.5) * 0.28);

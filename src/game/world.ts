@@ -138,6 +138,7 @@ export interface FloatingText {
   scale: number;
   life: number;
   maxLife: number;
+  comic?: boolean;
 }
 
 export interface LightningArc {
@@ -241,6 +242,9 @@ export interface World {
   ultIntentLatch: boolean;
   shakeMs: number;
   hitstopMs: number;
+  impactFrameMs: number;
+  cutInMs: number;
+  cutInMaxMs: number;
   waveSlot: number;
   loopCount: number;
   waveTimeSec: number;
@@ -292,18 +296,57 @@ export function pushFloatingText(
   color: string,
   scale = 1,
   life = 0.7,
+  comic = false,
 ): void {
   if (world.floatingTexts.length > 48) world.floatingTexts.shift();
   world.floatingTexts.push({
     x,
     y,
-    vy: -42 - Math.random() * 18,
+    vy: comic ? -78 - Math.random() * 22 : -42 - Math.random() * 18,
     text,
     color,
     scale,
     life,
     maxLife: life,
+    comic,
   });
+}
+
+export function triggerImpactFrame(world: World, durationMs = 34): void {
+  world.impactFrameMs = Math.max(world.impactFrameMs, durationMs);
+}
+
+export function triggerUltCutIn(world: World): void {
+  world.cutInMaxMs = 400;
+  world.cutInMs = 400;
+  triggerImpactFrame(world, 34);
+}
+
+export function spawnSparkStreaks(
+  world: World,
+  x: number,
+  y: number,
+  count: number,
+  speed: number,
+  color: string,
+): void {
+  const budget = Math.max(0, 260 - world.particles.length);
+  const n = Math.min(count, budget);
+  const base = Math.random() * Math.PI * 2;
+  for (let i = 0; i < n; i += 1) {
+    const a = base + (i / Math.max(1, n)) * Math.PI * 2 + (Math.random() - 0.5) * 0.35;
+    const s = speed * (0.55 + Math.random() * 0.7);
+    world.particles.push({
+      x,
+      y,
+      vx: Math.cos(a) * s,
+      vy: Math.sin(a) * s,
+      life: 0.28 + Math.random() * 0.16,
+      maxLife: 0.42,
+      size: 2.2 + Math.random() * 1.6,
+      color,
+    });
+  }
 }
 
 export function spawnBurst(
@@ -401,6 +444,9 @@ export function createWorld(width: number, height: number, cfg: GameConfigV2): W
     ultIntentLatch: false,
     shakeMs: 0,
     hitstopMs: 0,
+    impactFrameMs: 0,
+    cutInMs: 0,
+    cutInMaxMs: 400,
     waveSlot: 0,
     loopCount: 0,
     waveTimeSec: 0,
@@ -818,6 +864,9 @@ export function resetRun(
   world.ultIntentLatch = false;
   world.shakeMs = 0;
   world.hitstopMs = 0;
+  world.impactFrameMs = 0;
+  world.cutInMs = 0;
+  world.cutInMaxMs = 400;
   world.waveSlot = 0;
   world.loopCount = 0;
   world.waveTimeSec = 0;
@@ -1143,6 +1192,8 @@ export function updateWorld(
   }
 
   world.elapsedSec += rawDt;
+  world.impactFrameMs = Math.max(0, world.impactFrameMs - rawDt * 1000);
+  world.cutInMs = Math.max(0, world.cutInMs - rawDt * 1000);
   if (world.phase !== 'playing') {
     updateParticles(world, rawDt);
     return;
@@ -1521,7 +1572,8 @@ export function updateParticles(world: World, dt: number): void {
 
   for (const ft of world.floatingTexts) {
     ft.y += ft.vy * dt;
-    ft.vy *= 0.94;
+    ft.vy *= ft.comic ? 0.9 : 0.94;
+    if (ft.comic) ft.vy += 46 * dt;
     ft.life -= dt;
   }
   world.floatingTexts = world.floatingTexts.filter((ft) => ft.life > 0);

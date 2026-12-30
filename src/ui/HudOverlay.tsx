@@ -91,6 +91,8 @@ const KEYFRAMES = `
 @keyframes ag-card-in { 0% { opacity: 0; transform: translateY(26px) scale(0.92); } 100% { opacity: 1; transform: translateY(0) scale(1); } }
 @keyframes ag-fade-in { from { opacity: 0; } to { opacity: 1; } }
 @keyframes ag-pulse-ring { 0%, 100% { transform: scale(1); opacity: 0.82; } 50% { transform: scale(1.06); opacity: 1; } }
+@keyframes gm-combo-bounce { 0% { transform: skewX(-12deg) scale(0.82); } 45% { transform: skewX(-12deg) scale(1.16); } 100% { transform: skewX(-12deg) scale(1); } }
+@keyframes gm-ult-shimmer { 0% { background-position: 0% 50%; } 100% { background-position: 200% 50%; } }
 `;
 
 const clamp01 = (value: number): number => (Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : 0);
@@ -268,30 +270,38 @@ function Bar({
   color,
   glow = false,
   height = 8,
+  shimmer = false,
 }: {
   value: number;
   color: string;
   glow?: boolean;
   height?: number;
+  shimmer?: boolean;
 }): React.ReactElement {
   return (
     <div
+      className="gm-gauge"
       style={{
         width: '100%',
         height,
-        borderRadius: 999,
         background: 'rgba(255, 255, 255, 0.08)',
         overflow: 'hidden',
-        boxShadow: glow ? `0 0 14px ${typeof color === 'string' && color.startsWith('#') ? color : 'rgba(0,240,255,0.35)'}` : 'inset 0 1px 3px rgba(0, 0, 0, 0.45)',
+        border: '1px solid rgba(5, 8, 20, 0.85)',
+        boxShadow: glow
+          ? `0 0 14px ${typeof color === 'string' && color.startsWith('#') ? color : 'rgba(0,240,255,0.35)'}`
+          : 'inset 0 1px 3px rgba(0, 0, 0, 0.45)',
       }}
     >
       <div
+        className={shimmer ? 'gm-gauge-fill gm-gauge-shimmer' : 'gm-gauge-fill'}
         style={{
           width: `${clamp01(value) * 100}%`,
           height: '100%',
-          borderRadius: 999,
-          background: color,
-          boxShadow: glow ? `0 0 12px ${color}` : 'none',
+          background: shimmer
+            ? 'linear-gradient(90deg, #00F0FF, #FFD166, #B829FF, #00F0FF)'
+            : color,
+          backgroundSize: shimmer ? '200% 100%' : undefined,
+          boxShadow: glow ? `0 0 12px ${typeof color === 'string' && color.startsWith('#') ? color : 'rgba(255,209,102,0.55)'}` : 'none',
           transition: 'width 0.16s ease-out',
         }}
       />
@@ -1165,6 +1175,7 @@ function UpgradeModal({
 
   return (
     <div
+      className="gm-upgrade-modal"
       style={{
         position: 'absolute',
         inset: 0,
@@ -1202,7 +1213,7 @@ function UpgradeModal({
         </div>
       </div>
 
-      <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', justifyContent: 'center', padding: '0 16px' }}>
+      <div className="gm-upgrade-row" style={{ display: 'flex', gap: 16, flexWrap: 'wrap', justifyContent: 'center', padding: '0 16px' }}>
         {options.slice(0, 3).map((card, idx) => {
           const rarity = RARITY_STYLE[card.rarity];
           const fingerBadge = UPGRADE_FINGER_BADGES[idx];
@@ -1217,22 +1228,28 @@ function UpgradeModal({
             >
               <button
                 type="button"
+                className="gm-upgrade-card"
                 onClick={() => onSelectUpgrade?.(card.id)}
                 style={{
                   position: 'relative',
                   width: 'min(222px, calc(100vw - 48px))',
                   minHeight: 300,
                   padding: '24px 16px 16px',
-                  borderRadius: 16,
+                  borderRadius: 8,
                   cursor: 'pointer',
                   textAlign: 'left',
                   fontFamily: FONT_STACK,
                   color: C.text,
                   background:
-                    'linear-gradient(165deg, rgba(19, 27, 52, 0.94), rgba(7, 11, 25, 0.96))',
-                  border: `1px solid ${rarity.border}`,
-                  boxShadow: `0 10px 34px rgba(0,0,0,0.55), 0 0 ${hovering ? 36 : 18}px ${rarity.glow}, inset 0 1px 0 rgba(255,255,255,0.08)`,
-                  transform: hovering ? 'translateY(-8px) scale(1.05)' : 'translateY(0) scale(1)',
+                    card.archetype === 'barrage'
+                      ? 'linear-gradient(165deg, rgba(8, 42, 62, 0.96), rgba(7, 11, 25, 0.98))'
+                      : card.archetype === 'control'
+                        ? 'linear-gradient(165deg, rgba(18, 28, 68, 0.96), rgba(7, 11, 25, 0.98))'
+                        : 'linear-gradient(165deg, rgba(62, 32, 18, 0.96), rgba(7, 11, 25, 0.98))',
+                  border: `2px solid ${rarity.border}`,
+                  outline: '2px solid #050814',
+                  boxShadow: `4px 5px 0 #050814, 0 0 ${hovering ? 36 : 18}px ${rarity.glow}, inset 0 1px 0 rgba(255,255,255,0.08)`,
+                  transform: hovering ? 'translateY(-8px) scale(1.05) rotate(-1.2deg)' : 'translateY(0) scale(1)',
                   transition: 'transform 0.18s ease, box-shadow 0.16s ease',
                   zIndex: hovering ? 2 : 1,
                 }}
@@ -1248,18 +1265,20 @@ function UpgradeModal({
                       alignItems: 'center',
                       gap: 5,
                       padding: '4px 12px',
-                      borderRadius: 999,
+                      borderRadius: 4,
                       whiteSpace: 'nowrap',
                       fontSize: 13,
-                      fontWeight: 800,
+                      fontWeight: 900,
+                      fontStyle: 'italic',
                       letterSpacing: '0.03em',
-                      color: hovering ? C.gold : C.text,
-                      background: 'rgba(7, 11, 25, 0.94)',
-                      border: `1px solid ${hovering ? C.gold : 'rgba(255, 209, 102, 0.55)'}`,
-                      boxShadow: hovering ? `0 0 18px rgba(255, 209, 102, 0.55)` : '0 4px 12px rgba(0,0,0,0.5)',
+                      color: hovering ? '#050814' : C.text,
+                      background: hovering ? C.gold : 'rgba(7, 11, 25, 0.94)',
+                      border: `2px solid #050814`,
+                      boxShadow: hovering ? `0 0 18px rgba(255, 209, 102, 0.55)` : '2px 2px 0 #050814',
                     }}
                   >
                     <span style={{ fontSize: 20, lineHeight: 1 }}>{fingerBadge.emoji}</span>
+                    <span>{idx + 1}</span>
                     <span>{fingerBadge.label}</span>
                   </div>
                 ) : null}
@@ -1320,6 +1339,7 @@ function UpgradeModal({
                 </div>
 
                 <div
+                  className="gm-upgrade-icon"
                   style={{
                     margin: '16px auto 12px',
                     width: 62,
@@ -1340,7 +1360,7 @@ function UpgradeModal({
                 <div style={{ fontSize: 17, fontWeight: 800, color: C.text, textAlign: 'center', letterSpacing: '0.04em' }}>
                   {card.title}
                 </div>
-                <div style={{ marginTop: 10, fontSize: 12, color: '#B9CAE6', lineHeight: 1.65, minHeight: 62 }}>
+                <div className="gm-upgrade-desc" style={{ marginTop: 10, fontSize: 12, color: '#B9CAE6', lineHeight: 1.65, minHeight: 62 }}>
                   {card.desc}
                 </div>
 
@@ -1682,6 +1702,7 @@ export function HudOverlay({
             value={ultRatio}
             color={hud.ultReady ? `linear-gradient(90deg, ${C.gold}, #FFF1B8)` : `linear-gradient(90deg, ${C.cyan}, ${C.purple})`}
             glow={hud.ultReady}
+            shimmer={hud.ultReady || hud.ultCharging}
             height={7}
           />
         </div>
@@ -1731,7 +1752,21 @@ export function HudOverlay({
             >
               {hud.inputMode === 'gesture' ? '摄像头手势' : '键鼠模式'}
             </span>
-            <span className="gm-stat" style={{ fontSize: 11, color: C.dim }}>
+            <span
+              key={hud.combo}
+              className={hud.combo > 0 ? 'gm-combo-badge gm-stat' : 'gm-stat'}
+              style={{
+                fontSize: 11,
+                color: C.dim,
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 4,
+                padding: hud.combo > 0 ? '2px 8px' : 0,
+                border: hud.combo > 0 ? '1.5px solid #050814' : undefined,
+                background: hud.combo > 0 ? 'linear-gradient(120deg, rgba(255,209,102,0.22), rgba(184,41,255,0.18))' : undefined,
+                boxShadow: hud.combo > 0 ? '2px 2px 0 #050814' : undefined,
+              }}
+            >
               连击 <span style={{ color: C.gold, fontFamily: MONO_STACK, fontWeight: 800 }}>{hud.combo}</span>
               {' · '}×{hud.comboMultiplier.toFixed(1)}
             </span>
