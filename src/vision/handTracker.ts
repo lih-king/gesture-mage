@@ -97,9 +97,9 @@ export class HandTracker {
         baseOptions: { modelAssetPath, delegate },
         runningMode: 'VIDEO',
         numHands: 2,
-        minHandDetectionConfidence: 0.55,
-        minHandPresenceConfidence: 0.55,
-        minTrackingConfidence: 0.55,
+        minHandDetectionConfidence: 0.2,
+        minHandPresenceConfidence: 0.2,
+        minTrackingConfidence: 0.18,
       });
 
     const localModel = assetUrl('mediapipe/models/hand_landmarker.task');
@@ -145,7 +145,8 @@ export class HandTracker {
           bestIdx = i;
         }
       }
-      if (bestDist < 0.28) return bestIdx;
+      // 快速挥手时允许更大位移，避免把真实跳变当成换手噪声丢掉
+      if (bestDist < 0.45) return bestIdx;
     }
     // 初始锁定：物理右手在未镜像画面偏左侧（palmX 更小）
     let bestIdx = 0;
@@ -162,7 +163,20 @@ export class HandTracker {
     return bestIdx;
   }
 
-  /** 对 video 当前帧做推理（节流）。返回最新结果。 */
+  /** 读取最近一次推理结果，不触发新的 detectForVideo。 */
+  latest(nowMs: number): HandTrackResult {
+    return {
+      fresh: false,
+      detected: this.lastDetected,
+      landmarks: this.lastLandmarks,
+      worldLandmarks: this.lastWorldLandmarks,
+      confidence: this.lastConfidence,
+      handedness: this.lastHandedness,
+      timestampMs: nowMs,
+    };
+  }
+
+  /** 对 video 当前帧做推理（仅在画面时间前进且不超过约 30Hz 时执行）。 */
   detect(video: HTMLVideoElement, nowMs: number): HandTrackResult {
     const reusable: HandTrackResult = {
       fresh: false,
@@ -188,8 +202,7 @@ export class HandTracker {
         this.lastWorldLandmarks = null;
         this.lastConfidence = 0;
         this.lastHandedness = 'Unknown';
-        this.lastAnchorX = null;
-        this.lastAnchorY = null;
+        // 短暂丢手时保留锚点，方便 280ms 内重新锁定同一只手
       } else {
         const idx = this.pickPrimaryHandIndex(list);
         const hand = list[idx];

@@ -96,21 +96,21 @@ const KEYFRAMES = `
 const clamp01 = (value: number): number => (Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : 0);
 
 const glassStyle: React.CSSProperties = {
-  background: C.glass,
-  backdropFilter: 'blur(12px)',
-  WebkitBackdropFilter: 'blur(12px)',
-  border: '1px solid rgba(0, 240, 255, 0.22)',
-  boxShadow: '0 8px 28px rgba(2, 5, 16, 0.58), inset 0 1px 0 rgba(255, 255, 255, 0.06)',
-  borderRadius: 14,
+  background: 'rgba(12, 16, 38, 0.72)',
+  backdropFilter: 'blur(18px)',
+  WebkitBackdropFilter: 'blur(18px)',
+  border: '1px solid rgba(255, 209, 102, 0.28)',
+  boxShadow: '0 12px 36px rgba(2, 5, 16, 0.58), inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 0 0 1px rgba(0, 240, 255, 0.08)',
+  borderRadius: 18,
 };
 
 /** 局内 HUD 减负：更通透、细边框、更紧凑留白，把视觉焦点让给战场。 */
 const hudCardStyle: React.CSSProperties = {
   ...glassStyle,
-  background: C.hudGlass,
-  border: '1px solid rgba(0, 240, 255, 0.14)',
-  boxShadow: '0 6px 20px rgba(2, 5, 16, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.04)',
-  borderRadius: 11,
+  background: 'rgba(10, 14, 34, 0.58)',
+  border: '1px solid rgba(255, 209, 102, 0.2)',
+  boxShadow: '0 8px 22px rgba(2, 5, 16, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.05)',
+  borderRadius: 14,
 };
 
 const labelStyle: React.CSSProperties = {
@@ -282,7 +282,7 @@ function Bar({
         borderRadius: 999,
         background: 'rgba(255, 255, 255, 0.08)',
         overflow: 'hidden',
-        boxShadow: 'inset 0 1px 3px rgba(0, 0, 0, 0.45)',
+        boxShadow: glow ? `0 0 14px ${typeof color === 'string' && color.startsWith('#') ? color : 'rgba(0,240,255,0.35)'}` : 'inset 0 1px 3px rgba(0, 0, 0, 0.45)',
       }}
     >
       <div
@@ -303,7 +303,7 @@ function ShieldDiamonds({ shield, maxShield }: { shield: number; maxShield: numb
   const slots = Math.max(0, Math.min(6, Math.max(maxShield, shield)));
   if (slots === 0) return null;
   return (
-    <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 10 }}>
+    <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 6 }}>
       <span style={{ ...labelStyle, marginRight: 2 }}>护盾</span>
       {Array.from({ length: slots }, (_, idx) => {
         const active = idx < shield;
@@ -516,10 +516,10 @@ function TitleScreen({
         style={{
           ...glassStyle,
           position: 'relative',
-          width: 'min(720px, calc(100vw - 32px))',
-          maxHeight: 'calc(100vh - 28px)',
+          width: 'min(760px, calc(100vw - 24px))',
+          maxHeight: 'calc(100vh - 20px)',
           overflowY: 'auto',
-          padding: '26px 30px 22px',
+          padding: 'clamp(16px, 3vw, 28px) clamp(14px, 3vw, 30px) 20px',
           textAlign: 'center',
         }}
       >
@@ -554,9 +554,9 @@ function TitleScreen({
         <h1
           style={{
             margin: '14px 0 6px',
-            fontSize: 'clamp(24px, 4vw, 34px)',
-            fontWeight: 800,
-            letterSpacing: '0.06em',
+            fontSize: 'clamp(28px, 5.4vw, 42px)',
+            fontWeight: 900,
+            letterSpacing: '0.08em',
             background: `linear-gradient(110deg, #FFFFFF, ${C.cyan} 48%, ${C.purple})`,
             WebkitBackgroundClip: 'text',
             backgroundClip: 'text',
@@ -586,7 +586,7 @@ function TitleScreen({
             }}
           >
             摄像头预检提示：{hud.cameraError}
-            <div style={{ color: '#E7A8BC', marginTop: 2 }}>可直接使用「纯键鼠试炼」进入法阵。</div>
+            <div style={{ color: '#E7A8BC', marginTop: 2 }}>可直接使用「键鼠模式」进入法阵。</div>
           </div>
         ) : null}
 
@@ -594,7 +594,7 @@ function TitleScreen({
         <div
           style={{
             display: 'grid',
-            gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))',
             gap: 10,
             marginBottom: 20,
           }}
@@ -626,11 +626,13 @@ function TitleScreen({
         </div>
 
         <div style={{ display: 'flex', gap: 12, justifyContent: 'center', flexWrap: 'wrap' }}>
-          <ActionButton onClick={onStartGesture} variant="primary">
-            ✦ 开启摄像头试炼
+          <ActionButton onClick={onStartGesture} variant="primary" style={{ minWidth: 196 }}>
+            ✦ 摄像头手势
+            <div style={{ fontSize: 10, fontWeight: 600, opacity: 0.78, marginTop: 2 }}>Webcam Gesture</div>
           </ActionButton>
-          <ActionButton onClick={onStartMouse} variant="secondary">
-            纯键鼠试炼
+          <ActionButton onClick={onStartMouse} variant="secondary" style={{ minWidth: 196 }}>
+            键鼠模式
+            <div style={{ fontSize: 10, fontWeight: 600, opacity: 0.78, marginTop: 2 }}>Mouse / Keyboard</div>
           </ActionButton>
         </div>
 
@@ -684,9 +686,9 @@ function TutorialBar({
     <button
       type="button"
       onClick={onSkipTutorial}
-      style={{ ...smallBtnStyle, position: 'absolute', top: 14, right: 14, zIndex: 5, padding: '7px 12px' }}
+      style={{ ...smallBtnStyle, pointerEvents: 'auto', padding: '4px 8px', whiteSpace: 'nowrap' }}
     >
-      跳过教学 (ESC)
+      跳过
     </button>
   ) : null;
 
@@ -696,13 +698,13 @@ function TutorialBar({
     return (
       <>
         <div
+          className="gm-tutorial"
           style={{
             ...hudCardStyle,
             position: 'absolute',
-            top: 12,
             left: '50%',
             transform: 'translateX(-50%)',
-            width: 'min(430px, calc(100vw - 40px))',
+            width: 'min(430px, calc(100vw - 24px))',
             padding: '7px 12px 9px',
             borderColor: 'rgba(0, 240, 255, 0.26)',
             pointerEvents: 'none',
@@ -740,9 +742,10 @@ function TutorialBar({
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 6 }}>
             <span style={{ fontSize: 11, color: C.text, fontWeight: 600 }}>{current.copy.action}</span>
-            <span style={{ fontSize: 10, color: C.dim, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            <span style={{ fontSize: 10, color: C.dim, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 }}>
               {current.copy.hint}
             </span>
+            {skipButton}
           </div>
           <div style={{ marginTop: 5 }}>
             <Bar
@@ -753,7 +756,6 @@ function TutorialBar({
             />
           </div>
         </div>
-        {skipButton}
       </>
     );
   }
@@ -765,13 +767,13 @@ function TutorialBar({
   return (
     <>
       <div
+        className="gm-tutorial"
         style={{
           ...glassStyle,
           position: 'absolute',
-          top: 14,
           left: '50%',
           transform: 'translateX(-50%)',
-          width: 'min(480px, calc(100vw - 40px))',
+          width: 'min(520px, calc(100vw - 24px))',
           padding: '10px 16px 11px',
           borderColor: 'rgba(0, 240, 255, 0.4)',
           pointerEvents: 'none',
@@ -809,6 +811,7 @@ function TutorialBar({
               >
                 {stepNumber}/3
               </span>
+              {skipButton}
             </div>
             <div style={{ fontSize: 12, fontWeight: 600, color: C.text, marginTop: 2 }}>
               {guide.action}
@@ -830,7 +833,6 @@ function TutorialBar({
           </div>
         </div>
       </div>
-      {skipButton}
     </>
   );
 }
@@ -852,11 +854,11 @@ function BossBar({
       style={{
         ...hudCardStyle,
         position: 'absolute',
-        top: tutorialActive ? (tutorialCompact ? 88 : 122) : 14,
+        top: tutorialActive ? (tutorialCompact ? 168 : 196) : 118,
         left: '50%',
         transform: 'translateX(-50%)',
-        width: 'min(440px, calc(100vw - 490px))',
-        minWidth: 260,
+        width: 'min(440px, calc(100vw - 32px))',
+        minWidth: 220,
         padding: '9px 14px',
         borderColor: `rgba(255, 42, 95, ${0.45 + 0.25 * Math.sin(Date.now() / 220)})`,
         pointerEvents: 'none',
@@ -942,6 +944,7 @@ function UltRing({
 
   return (
     <div
+      className="gm-ult"
       style={{
         ...hudCardStyle,
         position: 'absolute',
@@ -1102,11 +1105,12 @@ function GestureBadge({
   const isRelease = hud.activeGesture === 'palm_release' || fightingReady;
   return (
     <div
+      className="gm-gesture-badge"
       style={{
         ...hudCardStyle,
         position: 'absolute',
         right: 14,
-        bottom: pipVisible ? 146 : 14,
+        bottom: pipVisible ? 176 : 14,
         width: 164,
         padding: '7px 10px',
         borderColor: isRelease ? 'rgba(255, 209, 102, 0.65)' : 'rgba(0, 240, 255, 0.14)',
@@ -1216,8 +1220,8 @@ function UpgradeModal({
                 onClick={() => onSelectUpgrade?.(card.id)}
                 style={{
                   position: 'relative',
-                  width: 222,
-                  minHeight: 322,
+                  width: 'min(222px, calc(100vw - 48px))',
+                  minHeight: 300,
                   padding: '24px 16px 16px',
                   borderRadius: 16,
                   cursor: 'pointer',
@@ -1452,10 +1456,10 @@ function GameOverCard({
       <div
         style={{
           ...glassStyle,
-          width: 'min(780px, calc(100vw - 32px))',
-          maxHeight: 'calc(100vh - 32px)',
+          width: 'min(780px, calc(100vw - 24px))',
+          maxHeight: 'calc(100vh - 24px)',
           overflowY: 'auto',
-          padding: '26px 28px 24px',
+          padding: 'clamp(16px, 3vw, 26px)',
           borderColor: 'rgba(255, 42, 95, 0.4)',
         }}
       >
@@ -1477,7 +1481,7 @@ function GameOverCard({
           </h2>
         </div>
 
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 16 }}>
           <div>
             <div style={{ ...labelStyle, marginBottom: 10, color: C.cyan }}>核心战绩 / STATS</div>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 9 }}>
@@ -1580,8 +1584,8 @@ function GameOverCard({
         </div>
 
         <div style={{ display: 'flex', justifyContent: 'center', marginTop: 22 }}>
-          <ActionButton onClick={onRestart} variant="primary" style={{ minWidth: 210 }}>
-            再来一局 (Enter)
+          <ActionButton onClick={onRestart} variant="primary" style={{ minWidth: 220 }}>
+            立即再战 (Enter)
           </ActionButton>
         </div>
       </div>
@@ -1656,132 +1660,117 @@ export function HudOverlay({
         tutorialCompact={hud.inputMode === 'gesture'}
       />
 
-      {/* 左上：护盾格 + HP 渐变血条 + 波次进度 */}
-      <div
-        style={{
-          ...hudCardStyle,
-          position: 'absolute',
-          top: 14,
-          left: 14,
-          width: 212,
-          padding: '9px 11px',
-          pointerEvents: 'auto',
-        }}
-      >
-        <ShieldDiamonds shield={hud.shield} maxShield={hud.maxShield} />
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', marginBottom: 5 }}>
-          <span style={labelStyle}>生命 / HP</span>
-          <span style={{ fontFamily: MONO_STACK, fontSize: 12, fontWeight: 700, color: '#FFD0DC' }}>
-            {Math.max(0, Math.ceil(hud.hp))} / {hud.maxHp}
-          </span>
+      <div className="gm-topbar">
+        <div className="gm-panel">
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', marginBottom: 5 }}>
+            <span style={labelStyle}>生命 / HP</span>
+            <span className="gm-stat" style={{ fontFamily: MONO_STACK, fontSize: 12, fontWeight: 700, color: '#FFD0DC' }}>
+              {Math.max(0, Math.ceil(hud.hp))} / {hud.maxHp}
+            </span>
+          </div>
+          <Bar value={hpRatio} color={`linear-gradient(90deg, ${C.red}, #FFB347)`} glow height={9} />
+          <div style={{ marginTop: 7 }}>
+            <ShieldDiamonds shield={hud.shield} maxShield={hud.maxShield} />
+          </div>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 2 }}>
+            <span style={labelStyle}>大招充能</span>
+            <span className="gm-stat" style={{ fontFamily: MONO_STACK, fontSize: 11, fontWeight: 700, color: hud.ultReady ? C.gold : C.cyan }}>
+              {Math.floor(ultRatio * 100)}%
+            </span>
+          </div>
+          <Bar
+            value={ultRatio}
+            color={hud.ultReady ? `linear-gradient(90deg, ${C.gold}, #FFF1B8)` : `linear-gradient(90deg, ${C.cyan}, ${C.purple})`}
+            glow={hud.ultReady}
+            height={7}
+          />
         </div>
-        <Bar value={hpRatio} color={`linear-gradient(90deg, ${C.red}, #FF7B54)`} glow={hpRatio < 0.3} />
 
-        <div style={{ marginTop: 10, display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
-          <span style={{ fontSize: 12, fontWeight: 700, color: C.text }}>
-            第 {hud.waveIndex}/{hud.totalWaves} 波 · <span style={{ color: C.cyan }}>{waveName}</span>
-          </span>
-          <span style={{ fontFamily: MONO_STACK, fontSize: 11, color: C.gold }}>{waveSeconds}s</span>
+        <div className="gm-panel gm-wave" style={{ textAlign: 'center' }}>
+          <div style={labelStyle}>WAVE</div>
+          <div className="gm-stat" style={{ marginTop: 2, fontFamily: MONO_STACK, fontSize: 18, fontWeight: 800, color: C.text }}>
+            {hud.waveIndex}/{hud.totalWaves}
+          </div>
+          <div style={{ marginTop: 2, fontSize: 12, fontWeight: 700, color: C.cyan }}>{waveName}</div>
+          <div className="gm-stat" style={{ marginTop: 4, fontFamily: MONO_STACK, fontSize: 11, color: C.gold }}>{waveSeconds}s</div>
+          <div style={{ marginTop: 6 }}>
+            <Bar value={waveProgress} color={`linear-gradient(90deg, ${C.cyan}, ${C.purple})`} height={4} />
+          </div>
         </div>
-        <div style={{ marginTop: 5 }}>
-          <Bar value={waveProgress} color={`linear-gradient(90deg, ${C.cyan}, ${C.purple})`} height={4} />
-        </div>
-      </div>
 
-      {/* 右上：总分 + 连击倍率环 + 擦弹 + 暂停/调试 */}
-      <div
-        style={{
-          ...hudCardStyle,
-          position: 'absolute',
-          top: tutorialActive ? 58 : 14,
-          right: 14,
-          width: 204,
-          padding: '8px 11px',
-          pointerEvents: 'auto',
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between' }}>
-          <span style={labelStyle}>SCORE</span>
-          <span
-            style={{
-              fontFamily: MONO_STACK,
-              fontSize: 20,
-              fontWeight: 700,
-              color: C.gold,
-              textShadow: `0 0 14px rgba(255, 209, 102, 0.4)`,
-            }}
-          >
-            {hud.score.toLocaleString('zh-CN')}
-          </span>
-        </div>
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            marginTop: 7,
-            gap: 8,
-          }}
-        >
-          <span
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 5,
-              padding: '3px 8px',
-              borderRadius: 999,
-              fontSize: 10.5,
-              fontWeight: 600,
-              border: `1px solid ${hud.inputMode === 'gesture' ? 'rgba(0, 240, 255, 0.5)' : 'rgba(184, 41, 255, 0.5)'}`,
-              background: hud.inputMode === 'gesture' ? 'rgba(0, 240, 255, 0.12)' : 'rgba(184, 41, 255, 0.14)',
-              color: hud.inputMode === 'gesture' ? C.cyan : '#E2C6FF',
-            }}
-          >
+        <div className="gm-panel">
+          <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between' }}>
+            <span style={labelStyle}>SCORE</span>
+            <span
+              className="gm-stat"
+              style={{
+                fontFamily: MONO_STACK,
+                fontSize: 22,
+                fontWeight: 800,
+                color: C.gold,
+                textShadow: '0 0 14px rgba(255, 209, 102, 0.4)',
+              }}
+            >
+              {hud.score.toLocaleString('zh-CN')}
+            </span>
+          </div>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 6, gap: 8 }}>
             <span
               style={{
-                width: 6,
-                height: 6,
-                borderRadius: '50%',
-                background: hud.inputMode === 'gesture' ? C.cyan : C.purple,
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 5,
+                padding: '3px 8px',
+                borderRadius: 999,
+                fontSize: 10.5,
+                fontWeight: 700,
+                border: `1px solid ${hud.inputMode === 'gesture' ? 'rgba(0, 240, 255, 0.5)' : 'rgba(255, 209, 102, 0.45)'}`,
+                background: hud.inputMode === 'gesture' ? 'rgba(0, 240, 255, 0.12)' : 'rgba(255, 209, 102, 0.1)',
+                color: hud.inputMode === 'gesture' ? C.cyan : C.gold,
               }}
+            >
+              {hud.inputMode === 'gesture' ? '摄像头手势' : '键鼠模式'}
+            </span>
+            <span className="gm-stat" style={{ fontSize: 11, color: C.dim }}>
+              连击 <span style={{ color: C.gold, fontFamily: MONO_STACK, fontWeight: 800 }}>{hud.combo}</span>
+              {' · '}×{hud.comboMultiplier.toFixed(1)}
+            </span>
+          </div>
+          <div style={{ marginTop: 7 }}>
+            <Bar
+              value={hud.combo > 0 ? clamp01(1 - hud.comboDecayRatio) : 0}
+              color={`linear-gradient(90deg, ${C.purple}, ${C.gold})`}
+              glow={hud.combo > 0}
+              height={4}
             />
-            {hud.inputMode === 'gesture' ? '手势' : '键鼠'}
-          </span>
-          <span style={{ fontSize: 10.5, color: C.dim }}>
-            击杀 <span style={{ color: C.text, fontFamily: MONO_STACK }}>{hud.kills}</span>
-          </span>
-        </div>
-
-        <ComboRing
-          combo={hud.combo}
-          multiplier={hud.comboMultiplier}
-          decayRatio={hud.comboDecayRatio}
-          grazeCount={hud.grazeCount}
-        />
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 8 }}>
-          <span style={{ fontSize: 10.5, color: C.dim }}>
-            能量 <span style={{ color: C.cyan, fontFamily: MONO_STACK, fontWeight: 700 }}>{Math.floor(ultRatio * 100)}%</span>
-          </span>
-          <div style={{ display: 'flex', gap: 6 }}>
-            <button
-              type="button"
-              onClick={onTogglePause}
-              style={smallBtnStyle}
-              aria-label={hud.phase === 'paused' ? '继续游戏' : '暂停游戏'}
-            >
-              {hud.phase === 'paused' ? '继续' : '暂停'}
-            </button>
-            <button
-              type="button"
-              onClick={onToggleDebug}
-              style={{
-                ...smallBtnStyle,
-                ...(debugOpen ? { borderColor: C.cyan, color: C.cyan } : { color: '#E2E8F0' }),
-              }}
-              aria-label={debugOpen ? '收起调试面板' : '打开调试面板'}
-            >
-              {debugOpen ? '收起调试' : '调试'}
-            </button>
+          </div>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 8 }}>
+            <span className="gm-stat" style={{ fontSize: 10.5, color: C.dim }}>
+              击杀 <span style={{ color: C.text, fontFamily: MONO_STACK }}>{hud.kills}</span>
+              {' · '}擦弹 <span style={{ color: C.gold, fontFamily: MONO_STACK }}>{hud.grazeCount}</span>
+            </span>
+            <div style={{ display: 'flex', gap: 6 }}>
+              <button
+                type="button"
+                onClick={onTogglePause}
+                style={{ ...smallBtnStyle, whiteSpace: 'nowrap' }}
+                aria-label={hud.phase === 'paused' ? '继续游戏' : '暂停游戏'}
+              >
+                {hud.phase === 'paused' ? '继续' : '暂停'}
+              </button>
+              <button
+                type="button"
+                onClick={onToggleDebug}
+                style={{
+                  ...smallBtnStyle,
+                  whiteSpace: 'nowrap',
+                  ...(debugOpen ? { borderColor: C.cyan, color: C.cyan } : { color: '#E2E8F0' }),
+                }}
+                aria-label={debugOpen ? '收起调试面板' : '打开调试面板'}
+              >
+                {debugOpen ? '收起' : '调试'}
+              </button>
+            </div>
           </div>
         </div>
       </div>
@@ -1796,6 +1785,28 @@ export function HudOverlay({
       <UltChargeHint hud={hud} inputMode={hud.inputMode} />
 
       {/* 底部中央：丢帧保护轻提示 */}
+      {hud.phase === 'playing' && hud.cameraError ? (
+        <div
+          className="gm-camera-toast"
+          style={{
+            ...hudCardStyle,
+            position: 'absolute',
+            left: '50%',
+            transform: 'translateX(-50%)',
+            padding: '7px 14px',
+            borderRadius: 999,
+            fontSize: 12,
+            color: '#FFD0DC',
+            borderColor: 'rgba(255, 42, 95, 0.45)',
+            maxWidth: 'min(520px, calc(100vw - 24px))',
+            textAlign: 'center',
+            zIndex: 6,
+          }}
+        >
+          摄像头不可用，已切换键鼠：{hud.cameraError}
+        </div>
+      ) : null}
+
       {hud.phase === 'playing' && hud.isTrackingGrace ? (
         <div
           style={{
@@ -1812,7 +1823,7 @@ export function HudOverlay({
             whiteSpace: 'nowrap',
           }}
         >
-          ⏳ 手部信号短暂丢失，保持原位
+          ⏳ 手部信号短暂丢失，走位缓冲中
         </div>
       ) : null}
 

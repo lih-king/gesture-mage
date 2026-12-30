@@ -170,6 +170,12 @@ export interface GameEngineBridge {
   getHudSnapshotV3?: () => HudSnapshotV3;
   /** 订阅 HUD 快照推送（可选；未实现时由 App 轮询读取）。 */
   subscribe?: (listener: (hud: HudSnapshot | HudSnapshotV2 | HudSnapshotV3) => void) => void | (() => void);
+  /** 读取画中画骨架叠加所需的最新手部关键点。 */
+  getHandPreview?: () => {
+    detected: boolean;
+    trackingGrace: boolean;
+    landmarks: Array<{ x: number; y: number; z: number }> | null;
+  };
 }
 
 // ---------- v2 增量契约（完全向后兼容 v1） ----------

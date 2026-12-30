@@ -20,6 +20,7 @@ import type {
 import { createGameEngineBridge } from './game/engine';
 import { DebugDrawer } from './ui/DebugDrawer';
 import { HudOverlay } from './ui/HudOverlay';
+import { drawHandOverlay } from './vision/handOverlay';
 
 export interface AppProps {
   /** 注入核心引擎实例；未注入时默认使用核心引擎 createGameEngineBridge()。 */
@@ -151,6 +152,7 @@ const DONE_TUTORIAL: AppTutorialState = { active: false, step: 'done', progress:
 export function App({ engine = null, showVideoPreview = false }: AppProps): React.ReactElement {
   const canvasRef = React.useRef<HTMLCanvasElement | null>(null);
   const videoRef = React.useRef<HTMLVideoElement | null>(null);
+  const pipCanvasRef = React.useRef<HTMLCanvasElement | null>(null);
   const defaultEngine = React.useMemo(() => createGameEngineBridge(), []);
   const activeEngine = engine ?? defaultEngine;
 
@@ -479,6 +481,32 @@ export function App({ engine = null, showVideoPreview = false }: AppProps): Reac
   };
 
   const pipVisible = videoPreview && hud.cameraReady;
+  const pipStatus = debug.isHandTracked ? '追踪中' : debug.isTrackingGrace ? '缓冲' : '未检测到手';
+  const pipStatusColor = debug.isHandTracked ? '#2BFF9B' : debug.isTrackingGrace ? '#FFD166' : '#FF8AA8';
+
+  React.useEffect(() => {
+    if (!pipVisible) return;
+    let rafId = 0;
+    const draw = (): void => {
+      const canvas = pipCanvasRef.current;
+      if (canvas) {
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          const preview = activeEngine.getHandPreview?.();
+          drawHandOverlay(
+            ctx,
+            canvas.width,
+            canvas.height,
+            preview?.landmarks ?? null,
+            Boolean(preview?.detected),
+          );
+        }
+      }
+      rafId = requestAnimationFrame(draw);
+    };
+    rafId = requestAnimationFrame(draw);
+    return () => cancelAnimationFrame(rafId);
+  }, [activeEngine, pipVisible]);
 
   return (
     <div
@@ -501,48 +529,54 @@ export function App({ engine = null, showVideoPreview = false }: AppProps): Reac
         }}
       />
 
-      {/* 右下角 160×120 镜像摄像头画中画（仅在摄像头就绪时显示） */}
-      <video
-        ref={videoRef}
-        muted
-        autoPlay
-        playsInline
+      <div
+        className="gm-pip"
         style={{
-          position: 'absolute',
-          right: 14,
-          bottom: 14,
-          width: 160,
-          height: 120,
-          objectFit: 'cover',
-          transform: 'scaleX(-1)',
-          borderRadius: 12,
-          border: '1px solid rgba(0, 240, 255, 0.5)',
-          boxShadow: '0 0 18px rgba(0, 240, 255, 0.18), 0 8px 24px rgba(2, 5, 16, 0.6)',
-          background: 'rgba(13, 19, 38, 0.72)',
-          display: pipVisible ? 'block' : 'none',
-          zIndex: 18,
-          pointerEvents: 'none',
+          visibility: pipVisible ? 'visible' : 'hidden',
+          opacity: pipVisible ? 1 : 0,
         }}
-      />
+      >
+        <div className="gm-pip-frame">
+          <video
+            ref={videoRef}
+            muted
+            autoPlay
+            playsInline
+            style={{
+              width: '100%',
+              height: '100%',
+              objectFit: 'cover',
+              transform: 'scaleX(-1)',
+              display: 'block',
+              background: 'rgba(13, 19, 38, 0.72)',
+            }}
+          />
+          <canvas
+            ref={pipCanvasRef}
+            width={320}
+            height={240}
+            style={{
+              position: 'absolute',
+              inset: 0,
+              width: '100%',
+              height: '100%',
+              transform: 'scaleX(-1)',
+              pointerEvents: 'none',
+            }}
+          />
+          <div className="gm-pip-status" style={{ color: pipStatusColor, borderColor: `${pipStatusColor}88` }}>
+            {pipStatus}
+          </div>
+        </div>
+      </div>
 
       {hud.cameraReady && hud.phase !== 'title' ? (
         <button
           type="button"
+          className="gm-pip-toggle"
           onClick={() => setVideoPreview((prev) => !prev)}
           style={{
-            position: 'absolute',
-            right: 14,
-            bottom: videoPreview ? 142 : 14,
-            zIndex: 19,
-            cursor: 'pointer',
-            padding: '4px 9px',
-            borderRadius: 7,
-            border: '1px solid rgba(0, 240, 255, 0.35)',
-            background: 'rgba(13, 19, 38, 0.72)',
-            backdropFilter: 'blur(12px)',
-            color: '#CFF7FF',
-            fontSize: 10,
-            fontFamily: 'system-ui, sans-serif',
+            bottom: videoPreview ? 168 : 14,
           }}
         >
           {videoPreview ? '隐藏画中画' : '显示画中画'}

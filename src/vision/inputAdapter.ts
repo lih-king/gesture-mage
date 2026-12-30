@@ -52,6 +52,11 @@ export class InputAdapter {
   private kbX = 0.5;
   private kbY = 0.75;
   private attached = false;
+  private gestureLatched = false;
+  private lastGestureX = 0.5;
+  private lastGestureY = 0.75;
+  private pointerTravel = 0;
+  private lastPointerSample: { x: number; y: number } | null = null;
 
   private onPointerMove = (e: PointerEvent): void => {
     if (!this.canvas) return;
@@ -60,7 +65,16 @@ export class InputAdapter {
     this.pointerX = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
     this.pointerY = Math.max(0, Math.min(1, (e.clientY - r.top) / r.height));
     this.pointerInside = true;
-    this.lastPointerActivityMs = performance.now();
+    const prev = this.lastPointerSample;
+    this.lastPointerSample = { x: this.pointerX, y: this.pointerY };
+    if (prev) {
+      this.pointerTravel += Math.hypot(this.pointerX - prev.x, this.pointerY - prev.y);
+    }
+    // 只有玩家主动移动鼠标才接管；停在原地的光标不会把角色瞬移过去
+    if (this.pointerTravel >= 0.035) {
+      this.lastPointerActivityMs = performance.now();
+      this.gestureLatched = false;
+    }
   };
   private onPointerDown = (e: PointerEvent): void => {
     if (e.pointerType === 'mouse' || e.pointerType === 'pen' || e.pointerType === 'touch') {
@@ -84,6 +98,7 @@ export class InputAdapter {
     this.keys.add(key);
     if (MOVE_KEYS.has(key) || key === ' ' || key === 'e' || key === 'f') {
       this.lastKeyboardActivityMs = performance.now();
+      this.gestureLatched = false;
     }
   };
   private onKeyUp = (e: KeyboardEvent): void => {
@@ -131,6 +146,10 @@ export class InputAdapter {
   syncPointerTo(normX: number, normY: number): void {
     this.kbX = normX;
     this.kbY = normY;
+    this.lastGestureX = normX;
+    this.lastGestureY = normY;
+    this.gestureLatched = false;
+    this.pointerTravel = 0;
     if (!this.pointerInside) {
       this.pointerX = normX;
       this.pointerY = normY;
@@ -139,11 +158,22 @@ export class InputAdapter {
 
   getFrame(gesture: GestureState, nowMs: number, dtSec: number): InputFrame {
     const override = this.modeOverride;
-    const gestureUsable = this.gestureEnabled && (gesture.isHandTracked || gesture.isTrackingGrace);
+    const gestureLive = this.gestureEnabled && (gesture.isHandTracked || gesture.isTrackingGrace);
+    if (gestureLive) {
+      this.gestureLatched = true;
+      this.lastGestureX = gesture.aimNormX;
+      this.lastGestureY = gesture.aimNormY;
+      this.pointerTravel = 0;
+    }
+    const gestureWaiting =
+      this.gestureEnabled &&
+      this.gestureLatched &&
+      override !== 'mouse' &&
+      override !== 'keyboard';
 
     let useGesture: boolean;
-    if (override === 'gesture') useGesture = gestureUsable;
-    else if (override === 'auto') useGesture = gestureUsable;
+    if (override === 'gesture') useGesture = gestureLive || gestureWaiting;
+    else if (override === 'auto') useGesture = gestureLive || gestureWaiting;
     else useGesture = false;
 
     let source: InputSource;
@@ -161,17 +191,18 @@ export class InputAdapter {
     const keyboardUlt = this.keys.has('e') || this.keys.has('f');
 
     if (useGesture) {
+      const waiting = !gestureLive;
       return {
         timestampMs: nowMs,
-        source,
-        isTrackingGrace: gesture.isTrackingGrace,
+        source: 'gesture',
+        isTrackingGrace: gesture.isTrackingGrace || waiting,
         isHandTracked: gesture.isHandTracked,
-        aimNormX: gesture.aimNormX,
-        aimNormY: gesture.aimNormY,
-        holdPosition: gesture.holdPosition,
-        basicAttackIntent: gesture.basicAttack && !gesture.isTrackingGrace,
-        ultimateIntent: gesture.ultimate && !gesture.isTrackingGrace,
-        gesturePose: gesture.gesturePose,
+        aimNormX: waiting ? this.lastGestureX : gesture.aimNormX,
+        aimNormY: waiting ? this.lastGestureY : gesture.aimNormY,
+        holdPosition: waiting ? true : gesture.holdPosition,
+        basicAttackIntent: !waiting && gesture.basicAttack && !gesture.isTrackingGrace,
+        ultimateIntent: !waiting && gesture.ultimate && !gesture.isTrackingGrace,
+        gesturePose: waiting ? 'none' : gesture.gesturePose,
       };
     }
 

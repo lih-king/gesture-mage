@@ -1,6 +1,7 @@
 /**
  * 手势滤波与状态机（v3）：
- * - 坐标：掌心锚点 mid(LM[0], LM[9]) 经 One-Euro Filter 自适应滤波，映射中心 45%×45% 舒适区到全屏
+ * - 坐标：掌心加权锚点 0.75*LM[9]+0.25*LM[0] 经低延迟 One-Euro 滤波，映射舒适区 x∈[0.16,0.84] y∈[0.14,0.70] 到全屏
+ * - 丢手 280ms 内不冻结走位：前 140ms 按 exp(-8t) 惯性滑行，随后减速停稳，避免 1 帧闪断就停步
  * - 手指伸直：优先用 3D worldLandmarks 关节夹角 + 掌长归一化（带双阈值迟滞），2D 自动兜底
  * - 时序防抖：4 帧滑动窗口多数投票，消除临界过渡帧闪烁
  * - 战斗状态机：IDLE ⇄ AIM_FIRE（右手枪形/单食指自动连发）→ ULT_CHARGING（满能握拳 100ms 蓄力，移速降为 0.25）→ ULT_RELEASE（≥250ms 张掌瞬放 / 2.5s 自动过载释放）
@@ -59,8 +60,13 @@ const FINGER_JOINTS: ReadonlyArray<readonly [number, number, number]> = [
   [17, 18, 20], // pinky
 ];
 
-const COMFORT_MIN = 0.275; // 中心 45% 舒适区：[0.275, 0.725]
-const COMFORT_SPAN = 0.45;
+export const COMFORT_X_MIN = 0.16;
+export const COMFORT_X_MAX = 0.84;
+export const COMFORT_Y_MIN = 0.14;
+export const COMFORT_Y_MAX = 0.7;
+const MOVE_HOLD_MS = 280;
+const COAST_FULL_MS = 140;
+const DEADZONE_NORM = 0.004;
 
 const FIST_ENTER_HOLD_MS = 100;
 const ULT_READY_HOLD_MS = 250;
@@ -84,9 +90,9 @@ class OneEuroFilter1D {
   private dxPrev = 0;
 
   constructor(
-    private readonly minCutoff = 1.6,
-    private readonly beta = 0.045,
-    private readonly dCutoff = 1.0,
+    private readonly minCutoff = 2.6,
+    private readonly beta = 0.16,
+    private readonly dCutoff = 1.2,
   ) {}
 
   reset(): void {
@@ -140,8 +146,10 @@ export class GestureFilter {
   private cfg: GameConfig;
   private aimX = 0.5;
   private aimY = 0.72;
-  private readonly filterX = new OneEuroFilter1D(1.6, 0.045, 1.0);
-  private readonly filterY = new OneEuroFilter1D(1.6, 0.045, 1.0);
+  private readonly filterX = new OneEuroFilter1D(2.6, 0.16, 1.2);
+  private readonly filterY = new OneEuroFilter1D(2.6, 0.16, 1.2);
+  private aimVx = 0;
+  private aimVy = 0;
 
   private pinchRatio: number | null = null;
   private fistCurlRatio: number | null = null;
@@ -182,6 +190,8 @@ export class GestureFilter {
     this.aimY = 0.72;
     this.filterX.reset();
     this.filterY.reset();
+    this.aimVx = 0;
+    this.aimVy = 0;
     this.pinchRatio = null;
     this.fistCurlRatio = null;
     this.fingerExtended = [false, false, false, false];
@@ -209,6 +219,40 @@ export class GestureFilter {
     this.upgradeConsumedForCount = false;
     this.fingerCountWindow = [];
     this.lastVotedFingerCount = null;
+  }
+
+  private landmarkOk(point: Landmark2D | undefined): point is Landmark2D {
+    return !!point && Number.isFinite(point.x) && Number.isFinite(point.y);
+  }
+
+  /** 掌心加权锚点；单点噪声时回退到仍可用的腕/掌关键点。 */
+  private pickMoveAnchor(lm: Landmark2D[]): { x: number; y: number } {
+    const wrist = lm[WRIST];
+    const palm = lm[MIDDLE_MCP];
+    const tip = lm[INDEX_TIP];
+    const wristOk = this.landmarkOk(wrist);
+    const palmOk = this.landmarkOk(palm);
+    if (wristOk && palmOk) {
+      return { x: palm.x * 0.75 + wrist.x * 0.25, y: palm.y * 0.75 + wrist.y * 0.25 };
+    }
+    if (palmOk) return { x: palm.x, y: palm.y };
+    if (wristOk) return { x: wrist.x, y: wrist.y };
+    if (this.landmarkOk(tip)) return { x: tip.x, y: tip.y };
+    return { x: 1 - this.aimX, y: this.aimY };
+  }
+
+  /** 丢手前 140ms 按 exp(-8t) 惯性滑行，随后在剩余窗口内减速停稳。 */
+  private coastAim(lostElapsedMs: number, dtSec: number): void {
+    const lostSec = Math.max(0, lostElapsedMs / 1000);
+    let decay = Math.exp(-8 * lostSec);
+    if (lostElapsedMs > COAST_FULL_MS) {
+      const t = clamp((lostElapsedMs - COAST_FULL_MS) / Math.max(1, MOVE_HOLD_MS - COAST_FULL_MS), 0, 1);
+      decay *= 1 - t;
+    }
+    this.aimX = clamp(this.aimX + this.aimVx * dtSec * decay, 0, 1);
+    this.aimY = clamp(this.aimY + this.aimVy * dtSec * decay, 0, 1);
+    this.aimVx *= decay;
+    this.aimVy *= decay;
   }
 
   private computePalmLen(lm: Landmark2D[], use3D: boolean): number {
@@ -249,15 +293,15 @@ export class GestureFilter {
         const angleDeg = (Math.acos(cos) * 180) / Math.PI;
 
         if (!prev) {
-          this.fingerExtended[i] = angleDeg > 136 && ratio > 1.12;
+          this.fingerExtended[i] = angleDeg > 128 && ratio > 1.08;
         } else {
-          this.fingerExtended[i] = angleDeg > 118 && ratio > 1.04;
+          this.fingerExtended[i] = angleDeg > 112 && ratio > 1.02;
         }
       } else {
         if (!prev) {
-          this.fingerExtended[i] = ratio > 1.15;
+          this.fingerExtended[i] = ratio > 1.1;
         } else {
-          this.fingerExtended[i] = ratio > 1.06;
+          this.fingerExtended[i] = ratio > 1.03;
         }
       }
     }
@@ -298,15 +342,23 @@ export class GestureFilter {
       this.resetUpgradeSelection();
     }
 
-    // ---------- 丢手保护 ----------
+    // ---------- 丢手保护：280ms 内继续滑行，不立刻冻结 ----------
     if (!landmarks || landmarks.length < 21) {
       if (this.tracked) {
         this.tracked = false;
         this.lostStartMs = nowMs;
       }
       const lostElapsed = this.everSeen ? nowMs - this.lostStartMs : Number.POSITIVE_INFINITY;
-      const grace = lostElapsed < g.trackingGraceMs;
-      const hold = !this.everSeen || lostElapsed < g.holdPositionAfterLostMs;
+      const graceMs = Math.max(MOVE_HOLD_MS, g.trackingGraceMs);
+      const grace = lostElapsed < graceMs;
+      const bridging = this.everSeen && lostElapsed <= MOVE_HOLD_MS;
+
+      if (bridging) {
+        this.coastAim(lostElapsed, dtSec);
+      } else {
+        this.aimVx = 0;
+        this.aimVy = 0;
+      }
 
       // 丢手 > 300ms 安全取消蓄力，保留大招能量
       if (lostElapsed > ULT_LOST_CANCEL_MS) {
@@ -325,13 +377,12 @@ export class GestureFilter {
         }
       }
 
-      const shortHold = lostElapsed <= 140;
       const charging = this.combatPhase === 'ULT_CHARGING';
-      const aiming = shortHold && this.combatPhase === 'AIM_FIRE';
+      const aiming = bridging && this.combatPhase === 'AIM_FIRE';
       return {
         isHandTracked: false,
         isTrackingGrace: grace,
-        holdPosition: hold,
+        holdPosition: !bridging,
         reacquireCeasefire: false,
         aimNormX: this.aimX,
         aimNormY: this.aimY,
@@ -339,7 +390,7 @@ export class GestureFilter {
         fistCurlRatio: this.fistCurlRatio,
         fistHoldMs: charging ? this.ultChargeHoldMs : 0,
         gesturePose: charging ? 'fist' : aiming ? 'pinch' : 'none',
-        basicAttack: aiming,
+        basicAttack: false,
         ultimate: false,
         lostFrameElapsedMs: Number.isFinite(lostElapsed) ? lostElapsed : 0,
         activeGesture: charging ? 'fist_charge' : aiming ? 'pistol' : 'none',
@@ -347,7 +398,7 @@ export class GestureFilter {
         ultChargeHoldRatio: charging ? clamp(this.ultChargeHoldMs / ULT_OVERLOAD_MS, 0, 1) : 0,
         ultReadyToRelease: charging && this.ultChargeHoldMs >= ULT_READY_HOLD_MS,
         moveSpeedWeight: charging ? 0.25 : 1,
-        confidence: grace ? Math.max(0, 1 - lostElapsed / Math.max(1, g.trackingGraceMs)) : 0,
+        confidence: grace ? Math.max(0, 1 - lostElapsed / Math.max(1, graceMs)) : 0,
         detectedFingerCount: this.lockedFingerCount,
         upgradeConfirmProgress: clamp(this.upgradeHoldMs / UPGRADE_CONFIRM_MS, 0, 1),
         upgradeConfirmedIndex: null,
@@ -360,16 +411,24 @@ export class GestureFilter {
     }
     this.everSeen = true;
 
-    // ---------- 1. 掌心锚点 + 中心 45% 舒适区 + One-Euro Filter ----------
-    const rawAnchorX = (landmarks[WRIST].x + landmarks[MIDDLE_MCP].x) * 0.5;
-    const rawAnchorY = (landmarks[WRIST].y + landmarks[MIDDLE_MCP].y) * 0.5;
-    const mirroredX = 1 - rawAnchorX;
-    const m = this.cfg.arenaMarginRatio;
-    const mappedX = m + clamp((mirroredX - COMFORT_MIN) / COMFORT_SPAN, 0, 1) * (1 - 2 * m);
-    const mappedY = m + clamp((rawAnchorY - COMFORT_MIN) / COMFORT_SPAN, 0, 1) * (1 - 2 * m);
+    // ---------- 1. 掌心加权锚点 + 上移舒适区 + 低延迟 One-Euro ----------
+    const anchor = this.pickMoveAnchor(landmarks);
+    const mirroredX = 1 - anchor.x;
+    const mappedX = clamp((mirroredX - COMFORT_X_MIN) / (COMFORT_X_MAX - COMFORT_X_MIN), 0, 1);
+    const mappedY = clamp((anchor.y - COMFORT_Y_MIN) / (COMFORT_Y_MAX - COMFORT_Y_MIN), 0, 1);
 
-    this.aimX = clamp(this.filterX.filter(mappedX, dtSec), m, 1 - m);
-    this.aimY = clamp(this.filterY.filter(mappedY, dtSec), m, 1 - m);
+    const prevAimX = this.aimX;
+    const prevAimY = this.aimY;
+    const filteredX = clamp(this.filterX.filter(mappedX, dtSec), 0, 1);
+    const filteredY = clamp(this.filterY.filter(mappedY, dtSec), 0, 1);
+    if (Math.hypot(filteredX - this.aimX, filteredY - this.aimY) >= DEADZONE_NORM) {
+      this.aimX = filteredX;
+      this.aimY = filteredY;
+    }
+    if (dtSec > 1e-4) {
+      this.aimVx = (this.aimX - prevAimX) / dtSec;
+      this.aimVy = (this.aimY - prevAimY) / dtSec;
+    }
 
     // ---------- 2. 3D 旋转不变特征提取 ----------
     const use3D = !!worldLandmarks && worldLandmarks.length >= 21;
@@ -399,9 +458,11 @@ export class GestureFilter {
     const isPistolRaw = ext[0] && !ext[1] && !ext[2] && !ext[3];
     const isFistRaw =
       this.combatPhase === 'ULT_CHARGING'
-        ? avgTipRatio < 1.25 && !allFourExtended
-        : avgTipRatio < 0.95;
-    const isOpenPalmReleaseRaw = allFourExtended && minTipRatio > 1.55 && spreadRatio > 0.95;
+        ? avgTipRatio < 1.38 && !allFourExtended
+        : avgTipRatio < 1.12 && !(ext[0] && !ext[1] && !ext[2] && !ext[3]);
+    const extendedCount = Number(ext[0]) + Number(ext[1]) + Number(ext[2]) + Number(ext[3]);
+    const isOpenPalmReleaseRaw =
+      (allFourExtended || extendedCount >= 3) && minTipRatio > 1.38 && spreadRatio > 0.78;
 
     // ---------- 3. 全暂停选卡模式（1 / 2 / 3 指计数） ----------
     if (upgradeModalOpen) {
@@ -535,7 +596,8 @@ export class GestureFilter {
         }
       } else {
         this.fistCandidateMs = 0;
-        this.combatPhase = votedClass === 'pistol' ? 'AIM_FIRE' : 'IDLE';
+        // 非握拳即可持续连发，走位不再依赖严格枪形
+        this.combatPhase = votedClass === 'fist' ? 'IDLE' : 'AIM_FIRE';
       }
     }
 
@@ -558,7 +620,7 @@ export class GestureFilter {
         ? 'pinch'
         : 'open_palm';
 
-    const basicAttack = this.combatPhase === 'AIM_FIRE' && !ceasefire;
+    const basicAttack = this.combatPhase === 'AIM_FIRE' && !ultCharging && !ceasefire;
 
     return {
       isHandTracked: true,

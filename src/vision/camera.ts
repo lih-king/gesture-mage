@@ -1,12 +1,13 @@
 /**
- * 摄像头采集：640×480 前置摄像头拉流，并把流绑定到 App 提供的 <video> 元素。
+ * 摄像头采集：优先 320×240 / 60fps 前置流，降低运动模糊与识别延迟。
  * 预览镜像由 App 的 CSS（transform: scaleX(-1)）负责，这里不做像素翻转；
  * 坐标镜像在 gestureFilter 中统一处理。
  * 权限拒绝 / 无设备 / 非安全上下文等情况统一抛出带中文说明的 CameraError。
  */
 
-export const CAMERA_WIDTH = 640;
-export const CAMERA_HEIGHT = 480;
+export const CAMERA_WIDTH = 320;
+export const CAMERA_HEIGHT = 240;
+export const CAMERA_FRAME_RATE = 60;
 
 export class CameraError extends Error {
   readonly reason: 'unsupported' | 'denied' | 'not_found' | 'in_use' | 'unknown';
@@ -63,7 +64,39 @@ function waitForVideoReady(video: HTMLVideoElement, timeoutMs = 8000): Promise<v
   });
 }
 
-/** 打开 640×480 摄像头并绑定到 video 元素；失败时抛出 CameraError。 */
+async function openCameraStream(): Promise<MediaStream> {
+  const attempts: MediaTrackConstraints[] = [
+    {
+      width: { ideal: CAMERA_WIDTH },
+      height: { ideal: CAMERA_HEIGHT },
+      frameRate: { ideal: CAMERA_FRAME_RATE, min: 30 },
+      facingMode: 'user',
+    },
+    {
+      width: { ideal: 480 },
+      height: { ideal: 360 },
+      frameRate: { ideal: 30 },
+      facingMode: 'user',
+    },
+    { facingMode: 'user' },
+  ];
+
+  let lastError: unknown = null;
+  for (const video of attempts) {
+    try {
+      return await navigator.mediaDevices.getUserMedia({ video, audio: false });
+    } catch (err) {
+      lastError = err;
+      const name = err instanceof DOMException || err instanceof Error ? err.name : '';
+      if (name === 'NotAllowedError' || name === 'PermissionDeniedError' || name === 'SecurityError') {
+        throw err;
+      }
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error('摄像头初始化失败');
+}
+
+/** 打开轻量高帧率摄像头并绑定到 video 元素；失败时抛出 CameraError。 */
 export async function startCamera(video: HTMLVideoElement): Promise<CameraSession> {
   if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
     throw new CameraError('unsupported', '当前环境不支持摄像头访问（需要 HTTPS 或 localhost）');
@@ -71,14 +104,7 @@ export async function startCamera(video: HTMLVideoElement): Promise<CameraSessio
 
   let stream: MediaStream;
   try {
-    stream = await navigator.mediaDevices.getUserMedia({
-      video: {
-        width: { ideal: CAMERA_WIDTH },
-        height: { ideal: CAMERA_HEIGHT },
-        facingMode: 'user',
-      },
-      audio: false,
-    });
+    stream = await openCameraStream();
   } catch (err) {
     throw new CameraError('unknown', describeCameraError(err));
   }

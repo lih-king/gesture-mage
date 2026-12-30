@@ -82,6 +82,7 @@ class GestureMageEngine implements GameEngineBridge {
   private dpr = 1;
   private world: World;
   private rafId = 0;
+  private visionRafId = 0;
   private lastFrameMs = 0;
   private running = false;
 
@@ -195,12 +196,14 @@ class GestureMageEngine implements GameEngineBridge {
       this.running = true;
       this.lastFrameMs = performance.now();
       this.rafId = requestAnimationFrame(this.loop);
+      this.scheduleVision();
     }
   }
 
   unmount(): void {
     this.running = false;
     cancelAnimationFrame(this.rafId);
+    cancelAnimationFrame(this.visionRafId);
     window.removeEventListener('resize', this.resize);
     document.removeEventListener('visibilitychange', this.onVisibility);
     window.removeEventListener('keydown', this.onKeyToggle);
@@ -429,6 +432,18 @@ class GestureMageEngine implements GameEngineBridge {
     };
   }
 
+  getHandPreview(): {
+    detected: boolean;
+    trackingGrace: boolean;
+    landmarks: Array<{ x: number; y: number; z: number }> | null;
+  } {
+    return {
+      detected: this.gesture.isHandTracked,
+      trackingGrace: this.gesture.isTrackingGrace,
+      landmarks: this.tracker.latest(performance.now()).landmarks,
+    };
+  }
+
   getDebugSnapshot(): DebugSnapshot {
     const w = this.world;
     const input = this.lastInput;
@@ -527,9 +542,9 @@ class GestureMageEngine implements GameEngineBridge {
     const ultEnergyFull = this.world.ultCharge >= this.cfg.player.ultMaxCharge;
     const upgradeModalOpen = this.world.phase === 'playing' && this.world.upgradeModal.open;
 
-    // 手势推理（3D worldLandmarks + 右手优先 + 滑窗投票状态机）
+    // 游戏循环只读取最近一次手势结果，并在每一渲染帧插值走位
     if (this.video && this.tracker.ready && this.cameraReady) {
-      const res = this.tracker.detect(this.video, now);
+      const res = this.tracker.latest(now);
       this.gesture = this.filter.update(
         res.detected ? res.landmarks : null,
         now,
@@ -586,6 +601,20 @@ class GestureMageEngine implements GameEngineBridge {
     }
 
     this.rafId = requestAnimationFrame(this.loop);
+  };
+
+  /** 识别循环与渲染解耦：detectForVideo 仅在画面时间前进时执行。 */
+  private scheduleVision = (): void => {
+    if (!this.running) return;
+    this.visionRafId = requestAnimationFrame((now) => this.runVision(now));
+  };
+
+  private runVision = (now: number): void => {
+    if (!this.running) return;
+    if (this.video && this.tracker.ready && this.cameraReady) {
+      this.tracker.detect(this.video, now);
+    }
+    this.scheduleVision();
   };
 }
 
