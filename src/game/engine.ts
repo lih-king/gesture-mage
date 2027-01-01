@@ -96,6 +96,7 @@ class GestureMageEngine implements GameEngineBridge {
   private cameraError: string | null = null;
   private visionReady = false;
   private cameraStarting: Promise<void> | null = null;
+  private startSeq = 0;
 
   private startMode: 'gesture' | 'mouse' = 'mouse';
   private preferredSource: InputSource = 'mouse';
@@ -131,6 +132,7 @@ class GestureMageEngine implements GameEngineBridge {
       snap.score,
       snap.kills,
       snap.activeSource,
+      snap.isHandTracked ? 1 : 0,
       snap.isTrackingGrace ? 1 : 0,
       snap.cameraReady ? 1 : 0,
       snap.cameraError ?? '',
@@ -156,7 +158,7 @@ class GestureMageEngine implements GameEngineBridge {
       Math.round((snap.upgradeModal.hoverProgress ?? 0) * 20),
       snap.upgradeModal.detectedFingerCount ?? '',
       Math.round(snap.upgradeModal.confirmProgress * 20),
-      snap.ownedUpgrades.length,
+      snap.ownedUpgrades.reduce((sum, u) => sum + (u.count ?? 1), 0),
     ].join('|');
   }
 
@@ -191,7 +193,7 @@ class GestureMageEngine implements GameEngineBridge {
   };
 
   private onVisibility = (): void => {
-    if (document.hidden && this.world.phase === 'playing') {
+    if (document.hidden && this.world.phase === 'playing' && !this.world.upgradeModal.open) {
       this.world.phase = 'paused';
       this.notifySubscribers(true);
     }
@@ -202,13 +204,13 @@ class GestureMageEngine implements GameEngineBridge {
     if (target && (target.tagName === 'INPUT' || target.tagName === 'SELECT' || target.tagName === 'TEXTAREA')) return;
     const key = e.key.toLowerCase();
 
-    // 肉鸽选卡界面：按 1 / 2 / 3 快速选择对应强化卡
+    // 肉鸽选卡界面：仅响应 1 / 2 / 3 选卡，禁止 ESC/P 叠加暂停层
     if (this.world.phase === 'playing' && this.world.upgradeModal.open) {
       if (key === '1' || key === '2' || key === '3') {
         const opt = this.world.upgradeModal.options[Number(key) - 1];
         if (opt) this.selectUpgrade(opt.id);
-        return;
       }
+      return;
     }
 
     // 教学中按 ESC 直接跳过教学
@@ -259,12 +261,26 @@ class GestureMageEngine implements GameEngineBridge {
   }
 
   dispose(): void {
+    this.startSeq += 1;
     this.unmount();
     this.camera?.stop();
     this.camera = null;
     this.cameraReady = false;
+    this.visionReady = false;
+    this.input.gestureEnabled = false;
     this.tracker.close();
     this.sound.dispose();
+  }
+
+  private onCameraEnded(): void {
+    this.camera = null;
+    this.cameraReady = false;
+    this.input.gestureEnabled = false;
+    this.cameraError = '摄像头连接已断开，已自动切换至键鼠模式';
+    this.tracker.reset();
+    this.filter.reset();
+    this.gesture = { ...EMPTY_GESTURE };
+    this.notifySubscribers(true);
   }
 
   private async ensureVision(): Promise<boolean> {
@@ -276,7 +292,14 @@ class GestureMageEngine implements GameEngineBridge {
     this.cameraStarting = (async () => {
       try {
         if (!this.camera) {
-          this.camera = await startCamera(this.video as HTMLVideoElement);
+          const session = await startCamera(this.video as HTMLVideoElement, {
+            onEnded: () => this.onCameraEnded(),
+          });
+          if (!this.running) {
+            session.stop();
+            return;
+          }
+          this.camera = session;
         }
         this.cameraReady = true;
         this.cameraError = null;
@@ -287,9 +310,14 @@ class GestureMageEngine implements GameEngineBridge {
       }
       try {
         if (!this.tracker.ready) await this.tracker.init();
+        if (!this.running) return;
         this.visionReady = true;
       } catch (err) {
         this.visionReady = false;
+        // 模型初始化失败时释放已开启的摄像头流，避免摄像头指示灯常亮泄漏
+        this.camera?.stop();
+        this.camera = null;
+        this.cameraReady = false;
         this.cameraError = `手势识别模型加载失败：${err instanceof Error ? err.message : String(err)}`;
       }
     })();
@@ -302,8 +330,11 @@ class GestureMageEngine implements GameEngineBridge {
   }
 
   async startGesture(opts?: { replayTutorial?: boolean }): Promise<void> {
+    const seq = ++this.startSeq;
     this.sound.unlock();
     const ok = await this.ensureVision();
+    // 若加载期间玩家切换了键鼠开局、返回标题或卸载了引擎，直接放弃覆盖
+    if (seq !== this.startSeq || !this.running) return;
     this.startMode = ok ? 'gesture' : 'mouse';
     this.preferredSource = ok ? 'gesture' : 'mouse';
     this.input.gestureEnabled = ok;
@@ -312,6 +343,7 @@ class GestureMageEngine implements GameEngineBridge {
   }
 
   startMouse(opts?: { replayTutorial?: boolean }): void {
+    this.startSeq += 1;
     this.sound.unlock();
     this.startMode = 'mouse';
     this.preferredSource = 'mouse';
@@ -329,8 +361,10 @@ class GestureMageEngine implements GameEngineBridge {
   }
 
   togglePause(): void {
-    if (this.world.phase === 'playing') this.world.phase = 'paused';
-    else if (this.world.phase === 'paused') {
+    if (this.world.phase === 'playing') {
+      if (this.world.upgradeModal.open) return;
+      this.world.phase = 'paused';
+    } else if (this.world.phase === 'paused') {
       this.world.phase = 'playing';
       this.lastFrameMs = performance.now();
     }
@@ -338,9 +372,30 @@ class GestureMageEngine implements GameEngineBridge {
   }
 
   restart(): void {
+    this.startSeq += 1;
     this.sound.unlock();
     this.preferredSource = this.startMode;
     this.beginRun({ replayTutorial: false });
+  }
+
+  returnToTitle(): void {
+    this.startSeq += 1;
+    this.filter.reset();
+    this.gesture = { ...EMPTY_GESTURE };
+    resetRun(this.world, this.cfg, { replayTutorial: false });
+    this.world.phase = 'title';
+    this.world.events = [];
+    this.notifySubscribers(true);
+  }
+
+  triggerUltimate(): void {
+    this.sound.unlock();
+    const canUlt = !this.world.tutorial.active || this.world.tutorial.step === 'clear';
+    if (!canUlt) return;
+    if (castUltimate(this.world, this.cfg, false)) {
+      this.flushEvents();
+      this.notifySubscribers(true);
+    }
   }
 
   skipTutorial(): void {
@@ -444,9 +499,10 @@ class GestureMageEngine implements GameEngineBridge {
       isTrackingGrace: this.lastInput?.isTrackingGrace ?? false,
       cameraReady: this.cameraReady && this.visionReady,
       cameraError: this.cameraError,
-      // v2 字段
+      // v2 / v3 字段
       inputMode: isGesture ? 'gesture' : 'mouse_keyboard',
       activeGesture: mapActiveGesture(this.gesture, this.lastInput),
+      isHandTracked: this.gesture.isHandTracked,
       ultCharging: isGesture ? this.gesture.ultCharging : false,
       ultChargeHoldRatio: isGesture ? this.gesture.ultChargeHoldRatio : 0,
       ultReadyToRelease: isGesture ? this.gesture.ultReadyToRelease : false,
@@ -474,7 +530,10 @@ class GestureMageEngine implements GameEngineBridge {
         detectedFingerCount: w.upgradeModal.detectedFingerCount,
         confirmProgress: w.upgradeModal.confirmProgress,
       },
-      ownedUpgrades: w.ownedUpgrades,
+      ownedUpgrades: w.ownedUpgrades.map((u) => ({
+        ...u,
+        count: w.ownedUpgradeCounts[u.id] ?? 1,
+      })),
     };
   }
 
@@ -588,7 +647,7 @@ class GestureMageEngine implements GameEngineBridge {
     const ultEnergyFull = this.world.ultCharge >= this.cfg.player.ultMaxCharge;
     const upgradeModalOpen = this.world.phase === 'playing' && this.world.upgradeModal.open;
 
-    // 游戏循环只读取最近一次手势结果，并在每一渲染帧插值走位
+    // 游戏循环只读取最近一次手势结果，传入 frameSeq 与真实推理时间戳避免高刷屏重复投票
     if (this.video && this.tracker.ready && this.cameraReady) {
       const res = this.tracker.latest(now);
       this.gesture = this.filter.update(
@@ -599,6 +658,8 @@ class GestureMageEngine implements GameEngineBridge {
           ultEnergyFull,
           upgradeModalOpen,
           confidence: res.confidence,
+          frameSeq: res.frameSeq,
+          inferenceTimestampMs: res.timestampMs,
         },
       );
     } else if (this.input.gestureEnabled) {
@@ -657,7 +718,12 @@ class GestureMageEngine implements GameEngineBridge {
 
   private runVision = (now: number): void => {
     if (!this.running) return;
-    if (this.video && this.tracker.ready && this.cameraReady) {
+    const shouldDetect =
+      !document.hidden &&
+      this.world.phase !== 'paused' &&
+      this.world.phase !== 'gameover' &&
+      this.world.phase !== 'title';
+    if (shouldDetect && this.video && this.tracker.ready && this.cameraReady) {
       this.tracker.detect(this.video, now);
     }
     this.scheduleVision();

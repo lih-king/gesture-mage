@@ -7,6 +7,7 @@ import { emberCap, speedlineCount } from './perfCaps';
 
 const TAU = Math.PI * 2;
 const SCARF_MAX = 10;
+const VIGNETTE_SIZE = 256;
 
 interface Ember {
   x: number;
@@ -74,7 +75,6 @@ export function tickAnimeVfx(world: World): void {
     arenaH = world.height;
     embers.length = 0;
     backdropCache = null;
-    vignetteCaches.clear();
     for (let i = 0; i < emberLimit; i += 1) embers.push(spawnEmber(arenaW, arenaH, true));
   } else if (embers.length > emberLimit) {
     embers.length = emberLimit;
@@ -421,22 +421,22 @@ export function drawChargeSuction(
   ctx.restore();
 }
 
-function ensureVignette(w: number, h: number, rgb: string): HTMLCanvasElement | null {
+function ensureVignette(rgb: string): HTMLCanvasElement | null {
   if (typeof document === 'undefined') return null;
-  const key = `${Math.round(w)}x${Math.round(h)}|${rgb}`;
-  const cached = vignetteCaches.get(key);
+  const cached = vignetteCaches.get(rgb);
   if (cached) return cached;
   const canvas = document.createElement('canvas');
-  canvas.width = Math.max(1, Math.round(w));
-  canvas.height = Math.max(1, Math.round(h));
+  canvas.width = VIGNETTE_SIZE;
+  canvas.height = VIGNETTE_SIZE;
   const g = canvas.getContext('2d');
   if (!g) return null;
-  const vg = g.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.28, w / 2, h / 2, Math.max(w, h) * 0.72);
+  const half = VIGNETTE_SIZE / 2;
+  const vg = g.createRadialGradient(half, half, VIGNETTE_SIZE * 0.28, half, half, VIGNETTE_SIZE * 0.72);
   vg.addColorStop(0, `rgba(${rgb}, 0)`);
   vg.addColorStop(1, `rgba(${rgb}, 1)`);
   g.fillStyle = vg;
-  g.fillRect(0, 0, w, h);
-  vignetteCaches.set(key, canvas);
+  g.fillRect(0, 0, VIGNETTE_SIZE, VIGNETTE_SIZE);
+  vignetteCaches.set(rgb, canvas);
   return canvas;
 }
 
@@ -447,7 +447,7 @@ export function drawCachedVignette(
   alpha: number,
   rgb = '48, 8, 42',
 ): void {
-  const cached = ensureVignette(w, h, rgb);
+  const cached = ensureVignette(rgb);
   if (!cached || alpha <= 0) return;
   ctx.save();
   ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
@@ -626,11 +626,6 @@ export function drawInkShockwave(
   thick: number,
 ): void {
   ctx.globalAlpha = alpha;
-  ctx.strokeStyle = '#050814';
-  ctx.lineWidth = thick + 2.4;
-  ctx.beginPath();
-  ctx.arc(0, 0, radius, 0, TAU);
-  ctx.stroke();
   ctx.strokeStyle = color;
   ctx.lineWidth = thick;
   ctx.beginPath();

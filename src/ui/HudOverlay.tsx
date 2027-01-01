@@ -5,6 +5,7 @@ import {
   UPGRADE_FINGER_BADGES,
   WAVE_CONFIGS,
 } from '../config/gameConfig';
+import type { NewRecordFlags, PersonalBest } from '../game/records';
 import type {
   ActiveGesture,
   DebugSnapshot,
@@ -23,6 +24,8 @@ export interface HudOverlayProps {
   onStartMouse: (opts?: { replayTutorial?: boolean }) => void;
   onTogglePause: () => void;
   onRestart: () => void;
+  onReturnToTitle?: () => void;
+  onTriggerUltimate?: () => void;
   onToggleDebug: () => void;
   debugOpen: boolean;
   /** v2 可选回调 */
@@ -31,6 +34,9 @@ export interface HudOverlayProps {
   onSelectUpgrade?: (upgradeId: string) => void;
   onToggleMute?: () => void;
   muted?: boolean;
+  startingGesture?: boolean;
+  personalBest?: PersonalBest;
+  newRecords?: NewRecordFlags;
   showVideoPreview?: boolean;
   debug?: DebugSnapshot;
 }
@@ -82,20 +88,6 @@ const GESTURE_BADGE: Record<ActiveGesture, { icon: string; label: string; color:
   fist_charge: { icon: '✊', label: '握拳蓄力中', color: C.purple },
   palm_release: { icon: '🖐️', label: '释放大招', color: C.gold },
 };
-
-const KEYFRAMES = `
-@keyframes ag-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
-@keyframes ag-spin-rev { from { transform: rotate(360deg); } to { transform: rotate(0deg); } }
-@keyframes ag-breathe { 0%, 100% { opacity: 0.85; box-shadow: 0 0 14px rgba(0,240,255,0.2); } 50% { opacity: 1; box-shadow: 0 0 28px rgba(184,41,255,0.45); } }
-@keyframes ag-gold-pulse { 0%, 100% { box-shadow: 0 0 14px rgba(255,209,102,0.45), 0 0 28px rgba(255,209,102,0.2); border-color: rgba(255,209,102,0.75); } 50% { box-shadow: 0 0 28px rgba(255,209,102,0.9), 0 0 48px rgba(255,209,102,0.45); border-color: rgba(255,209,102,1); } }
-@keyframes ag-card-in { 0% { opacity: 0; transform: translateY(26px) scale(0.92); } 100% { opacity: 1; transform: translateY(0) scale(1); } }
-@keyframes ag-fade-in { from { opacity: 0; } to { opacity: 1; } }
-@keyframes ag-pulse-ring { 0%, 100% { transform: scale(1); opacity: 0.82; } 50% { transform: scale(1.06); opacity: 1; } }
-@keyframes gm-combo-bounce { 0% { transform: skewX(-12deg) scale(0.82); } 45% { transform: skewX(-12deg) scale(1.16); } 100% { transform: skewX(-12deg) scale(1); } }
-@keyframes gm-ult-shimmer { 0% { background-position: 0% 50%; } 100% { background-position: 200% 50%; } }
-@keyframes gm-rank-in { 0% { opacity: 0; transform: scale(0.62) rotate(-8deg); } 70% { opacity: 1; transform: scale(1.08) rotate(2deg); } 100% { opacity: 1; transform: scale(1) rotate(0deg); } }
-@keyframes gm-start-glow { 0%, 100% { box-shadow: 0 0 18px rgba(255, 209, 102, 0.42), 0 0 36px rgba(255, 176, 64, 0.18); } 50% { box-shadow: 0 0 28px rgba(255, 226, 150, 0.78), 0 0 54px rgba(255, 176, 64, 0.32); } }
-`;
 
 const clamp01 = (value: number): number => (Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : 0);
 
@@ -193,6 +185,7 @@ function coerceHudV3(
   return {
     ...base,
     activeGesture: v3.activeGesture ?? base.activeGesture,
+    isHandTracked: Boolean(v3.isHandTracked ?? debug?.isHandTracked ?? false),
     ultCharging: Boolean(v3.ultCharging),
     ultChargeHoldRatio: clamp01(v3.ultChargeHoldRatio ?? 0),
     ultReadyToRelease: Boolean(v3.ultReadyToRelease),
@@ -208,6 +201,7 @@ interface ActionButtonProps {
   children: React.ReactNode;
   onClick: () => void;
   variant?: 'primary' | 'secondary' | 'ghost';
+  disabled?: boolean;
   style?: React.CSSProperties;
 }
 
@@ -215,12 +209,15 @@ function ActionButton({
   children,
   onClick,
   variant = 'secondary',
+  disabled = false,
   style,
 }: ActionButtonProps): React.ReactElement {
   const [hovered, setHovered] = React.useState(false);
+  const activeHover = hovered && !disabled;
   const base: React.CSSProperties = {
     pointerEvents: 'auto',
-    cursor: 'pointer',
+    cursor: disabled ? 'wait' : 'pointer',
+    opacity: disabled ? 0.78 : 1,
     padding: '11px 22px',
     borderRadius: 10,
     fontFamily: FONT_STACK,
@@ -228,34 +225,35 @@ function ActionButton({
     fontWeight: 700,
     letterSpacing: '0.03em',
     transition: 'transform 0.15s ease, box-shadow 0.15s ease, background 0.15s ease',
-    transform: hovered ? 'translateY(-1px)' : 'none',
+    transform: activeHover ? 'translateY(-1px)' : 'none',
     ...style,
   };
   const variants: Record<'primary' | 'secondary' | 'ghost', React.CSSProperties> = {
     primary: {
       border: '1px solid rgba(255, 236, 186, 0.95)',
-      background: hovered
+      background: activeHover
         ? 'linear-gradient(120deg, #FFF4CC, #FFD166 46%, #F0B429)'
         : 'linear-gradient(120deg, #FFE7A8, #FFD166 52%, #E8A317)',
       color: '#1A1204',
-      boxShadow: `0 0 ${hovered ? 32 : 22}px rgba(255, 209, 102, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.55)`,
-      animation: 'gm-start-glow 2.4s ease-in-out infinite',
+      boxShadow: `0 0 ${activeHover ? 32 : 22}px rgba(255, 209, 102, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.55)`,
+      animation: disabled ? undefined : 'gm-start-glow 2.4s ease-in-out infinite',
     },
     secondary: {
       border: `1px solid rgba(184, 41, 255, 0.65)`,
-      background: hovered ? 'rgba(184, 41, 255, 0.32)' : 'rgba(184, 41, 255, 0.14)',
+      background: activeHover ? 'rgba(184, 41, 255, 0.32)' : 'rgba(184, 41, 255, 0.14)',
       color: '#F0E6FF',
       boxShadow: '0 4px 18px rgba(6, 4, 20, 0.4)',
     },
     ghost: {
       border: '1px solid rgba(143, 164, 200, 0.3)',
-      background: hovered ? 'rgba(0, 240, 255, 0.1)' : 'rgba(255, 255, 255, 0.03)',
+      background: activeHover ? 'rgba(0, 240, 255, 0.1)' : 'rgba(255, 255, 255, 0.03)',
       color: '#B8CCE8',
     },
   };
   return (
     <button
       type="button"
+      disabled={disabled}
       onClick={onClick}
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
@@ -339,76 +337,6 @@ function ShieldDiamonds({ shield, maxShield }: { shield: number; maxShield: numb
       <span style={{ marginLeft: 'auto', fontSize: 11, color: C.cyan, fontFamily: MONO_STACK }}>
         {shield}/{maxShield}
       </span>
-    </div>
-  );
-}
-
-function ComboRing({
-  combo,
-  multiplier,
-  decayRatio,
-  grazeCount,
-}: {
-  combo: number;
-  multiplier: number;
-  decayRatio: number;
-  grazeCount: number;
-}): React.ReactElement {
-  const circumference = 2 * Math.PI * 25;
-  const remaining = clamp01(1 - decayRatio);
-  const active = combo > 0;
-  return (
-    <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 9 }}>
-      <div style={{ position: 'relative', width: 58, height: 58, flexShrink: 0 }}>
-        <svg viewBox="0 0 58 58" style={{ width: 58, height: 58, transform: 'rotate(-90deg)' }}>
-          <circle cx="29" cy="29" r="25" fill="none" stroke="rgba(255,255,255,0.08)" strokeWidth="4" />
-          <circle
-            cx="29"
-            cy="29"
-            r="25"
-            fill="none"
-            stroke={multiplier >= 2 ? C.gold : C.cyan}
-            strokeWidth="4"
-            strokeLinecap="round"
-            strokeDasharray={circumference}
-            strokeDashoffset={circumference * (1 - (active ? remaining : 0))}
-            style={{ transition: 'stroke-dashoffset 0.12s linear' }}
-          />
-        </svg>
-        <div
-          style={{
-            position: 'absolute',
-            inset: 0,
-            display: 'flex',
-            flexDirection: 'column',
-            alignItems: 'center',
-            justifyContent: 'center',
-            fontFamily: MONO_STACK,
-          }}
-        >
-          <span style={{ fontSize: 13, fontWeight: 700, color: active ? C.gold : '#8FA4C8' }}>
-            ×{multiplier.toFixed(1)}
-          </span>
-          <span style={{ fontSize: 9, color: C.dim }}>COMBO</span>
-        </div>
-      </div>
-      <div style={{ flex: 1, minWidth: 0 }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
-          <span style={labelStyle}>连击</span>
-          <span style={{ fontFamily: MONO_STACK, fontSize: 16, fontWeight: 700, color: active ? C.gold : '#9FB3D4' }}>
-            {combo}
-          </span>
-        </div>
-        <Bar
-          value={active ? remaining : 0}
-          color={multiplier >= 2 ? `linear-gradient(90deg, ${C.purple}, ${C.gold})` : `linear-gradient(90deg, ${C.cyan}, ${C.purple})`}
-          glow={active}
-          height={5}
-        />
-        <div style={{ marginTop: 4, fontSize: 10, color: C.dim }}>
-          3.5s 衰减 · 擦弹 <span style={{ color: C.gold, fontFamily: MONO_STACK, fontWeight: 700 }}>{grazeCount}</span>
-        </div>
-      </div>
     </div>
   );
 }
@@ -518,6 +446,8 @@ const TITLE_GESTURE_CARDS = [
 function TitleScreen({
   hud,
   muted,
+  startingGesture = false,
+  personalBest,
   onStartGesture,
   onStartMouse,
   onReplayTutorial,
@@ -525,11 +455,16 @@ function TitleScreen({
 }: {
   hud: HudSnapshotV3;
   muted: boolean;
+  startingGesture?: boolean;
+  personalBest?: PersonalBest;
   onStartGesture: (opts?: { replayTutorial?: boolean }) => void;
   onStartMouse: (opts?: { replayTutorial?: boolean }) => void;
   onReplayTutorial?: () => void;
   onToggleMute?: () => void;
 }): React.ReactElement {
+  const hasPersonalBest =
+    Boolean(personalBest) &&
+    ((personalBest?.score ?? 0) > 0 || (personalBest?.wave ?? 0) > 0 || (personalBest?.combo ?? 0) > 0);
   return (
     <div
       style={{
@@ -667,15 +602,52 @@ function TitleScreen({
         </div>
 
         <div style={{ display: 'flex', gap: 12, justifyContent: 'center', flexWrap: 'wrap' }}>
-          <ActionButton onClick={onStartGesture} variant="primary" style={{ minWidth: 210, padding: '13px 26px' }}>
-            ✦ 开始施法
-            <div style={{ fontSize: 10, fontWeight: 700, opacity: 0.78, marginTop: 2 }}>摄像头手势 · Start</div>
+          <ActionButton
+            onClick={() => onStartGesture()}
+            variant="primary"
+            disabled={startingGesture}
+            style={{ minWidth: 224, padding: '13px 26px' }}
+          >
+            {startingGesture ? '⏳ 正在加载手势模式…' : '✦ 开始施法'}
+            <div style={{ fontSize: 10, fontWeight: 700, opacity: 0.78, marginTop: 2 }}>
+              {startingGesture ? '正在请求摄像头与加载手势模型…' : '摄像头手势 · Start'}
+            </div>
           </ActionButton>
-          <ActionButton onClick={onStartMouse} variant="secondary" style={{ minWidth: 196 }}>
+          <ActionButton onClick={() => onStartMouse()} variant="secondary" style={{ minWidth: 196 }}>
             键鼠模式
             <div style={{ fontSize: 10, fontWeight: 600, opacity: 0.78, marginTop: 2 }}>Mouse / Keyboard</div>
           </ActionButton>
         </div>
+
+        {hasPersonalBest && personalBest ? (
+          <div
+            style={{
+              marginTop: 14,
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 14,
+              flexWrap: 'wrap',
+              padding: '6px 14px',
+              borderRadius: 999,
+              background: 'rgba(255, 209, 102, 0.08)',
+              border: '1px solid rgba(255, 209, 102, 0.34)',
+              fontSize: 11.5,
+              color: '#F6E7B8',
+            }}
+          >
+            <span style={{ color: C.gold, fontWeight: 800, letterSpacing: '0.06em' }}>🏆 个人最佳</span>
+            <span className="gm-stat">
+              最高分 <strong style={{ fontFamily: MONO_STACK, color: C.gold }}>{personalBest.score.toLocaleString('zh-CN')}</strong>
+            </span>
+            <span className="gm-stat">
+              最高波次 <strong style={{ fontFamily: MONO_STACK, color: C.cyan }}>第 {personalBest.wave} 波</strong>
+            </span>
+            <span className="gm-stat">
+              最高连击 <strong style={{ fontFamily: MONO_STACK, color: '#DB8CFF' }}>{personalBest.combo}</strong>
+            </span>
+          </div>
+        ) : null}
 
         <div
           style={{
@@ -891,21 +863,13 @@ function BossBar({
   const boss = hud.boss;
   if (!boss?.active) return null;
   const ratio = boss.maxHp > 0 ? boss.hp / boss.maxHp : 0;
+  const bossClass = tutorialActive
+    ? tutorialCompact
+      ? 'gm-boss-bar gm-boss-bar--tutorial-compact'
+      : 'gm-boss-bar gm-boss-bar--tutorial'
+    : 'gm-boss-bar';
   return (
-    <div
-      style={{
-        ...hudCardStyle,
-        position: 'absolute',
-        top: tutorialActive ? (tutorialCompact ? 168 : 196) : 118,
-        left: '50%',
-        transform: 'translateX(-50%)',
-        width: 'min(440px, calc(100vw - 32px))',
-        minWidth: 220,
-        padding: '9px 14px',
-        borderColor: `rgba(255, 42, 95, ${0.45 + 0.25 * Math.sin(Date.now() / 220)})`,
-        pointerEvents: 'none',
-      }}
-    >
+    <div className={bossClass}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
         <span
           style={{
@@ -949,13 +913,16 @@ function BossBar({
 function UltRing({
   hud,
   inputMode,
+  onTriggerUltimate,
 }: {
   hud: HudSnapshotV3;
   inputMode: HudSnapshotV3['inputMode'];
+  onTriggerUltimate?: () => void;
 }): React.ReactElement {
   const charge = clamp01(hud.ultMaxCharge > 0 ? hud.ultCharge / hud.ultMaxCharge : 0);
   const cooling = clamp01(hud.fistCooldownRatio);
   const ready = hud.ultReady && cooling <= 0.01;
+  const canTapTrigger = ready && hud.phase === 'playing' && !hud.upgradeModal.open;
   const charging = hud.ultCharging && inputMode === 'gesture';
   const holdRatio = clamp01(hud.ultChargeHoldRatio);
   const readyToRelease = charging && hud.ultReadyToRelease;
@@ -970,7 +937,7 @@ function UltRing({
     : cooling > 0.01
       ? '冷却中'
       : ready
-        ? '蓄势就绪'
+        ? '点击或施放'
         : '能量充能';
   const hintText = charging
     ? readyToRelease
@@ -978,15 +945,22 @@ function UltRing({
       : '保持握拳，蓄力变金即可张掌'
     : inputMode === 'gesture'
       ? ready
-        ? '握拳蓄力 → 张掌奥义'
-        : '满能后握拳或 E / F / 右键清屏'
+        ? '握拳蓄力 → 张掌奥义（或点击）'
+        : '满能后握拳蓄力张掌清屏'
       : ready
-        ? '握拳蓄力 → 张掌奥义'
-        : '满能后握拳或 E / F / 右键清屏';
+        ? '点击此环或按 E / F / 右键释放'
+        : '满能后按 E / F / 右键或点击释放';
 
   return (
-    <div
+    <button
+      type="button"
       className="gm-ult"
+      disabled={!canTapTrigger}
+      aria-label={canTapTrigger ? '释放清屏大招' : '清屏大招充能中'}
+      onPointerDown={(e) => e.stopPropagation()}
+      onClick={() => {
+        if (canTapTrigger) onTriggerUltimate?.();
+      }}
       style={{
         ...hudCardStyle,
         position: 'absolute',
@@ -997,12 +971,14 @@ function UltRing({
         display: 'flex',
         alignItems: 'center',
         gap: 10,
+        pointerEvents: canTapTrigger ? 'auto' : 'none',
+        cursor: canTapTrigger ? 'pointer' : 'default',
         borderColor: readyToRelease
           ? 'rgba(255, 209, 102, 0.85)'
           : charging
             ? 'rgba(184, 41, 255, 0.65)'
             : ready
-              ? 'rgba(255, 209, 102, 0.55)'
+              ? 'rgba(255, 209, 102, 0.65)'
               : 'rgba(0, 240, 255, 0.14)',
         animation: readyToRelease
           ? 'ag-gold-pulse 0.9s ease-in-out infinite'
@@ -1055,7 +1031,7 @@ function UltRing({
             justifyContent: 'center',
           }}
         >
-          <span style={{ fontSize: 21 }}>{readyToRelease ? '🖐️' : '✊'}</span>
+          <span style={{ fontSize: 21 }}>{readyToRelease ? '🖐️' : ready ? '💥' : '✊'}</span>
           <span style={{ fontFamily: MONO_STACK, fontSize: 10, color: ringColor }}>
             {charging
               ? `${Math.round(holdRatio * 100)}%`
@@ -1092,7 +1068,7 @@ function UltRing({
           {hintText}
         </div>
       </div>
-    </div>
+    </button>
   );
 }
 
@@ -1145,15 +1121,16 @@ function GestureBadge({
   const badgeColor = fightingReady ? C.gold : badge.color;
   const confidence = clamp01(hud.gestureConfidence);
   const isRelease = hud.activeGesture === 'palm_release' || fightingReady;
+  const positionClass = pipVisible
+    ? 'gm-gesture-badge--above-pip'
+    : hud.cameraReady
+      ? 'gm-gesture-badge--above-toggle'
+      : 'gm-gesture-badge--bottom';
   return (
     <div
-      className="gm-gesture-badge"
+      className={`gm-gesture-badge ${positionClass}`}
       style={{
         ...hudCardStyle,
-        position: 'absolute',
-        right: 14,
-        bottom: pipVisible ? 176 : 14,
-        width: 164,
         padding: '7px 10px',
         borderColor: isRelease ? 'rgba(255, 209, 102, 0.65)' : 'rgba(0, 240, 255, 0.14)',
         animation: isRelease ? 'ag-gold-pulse 0.9s ease-in-out infinite' : undefined,
@@ -1208,6 +1185,9 @@ function UpgradeModal({
   return (
     <div
       className="gm-upgrade-modal"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="gm-upgrade-title"
       style={{
         position: 'absolute',
         inset: 0,
@@ -1225,6 +1205,7 @@ function UpgradeModal({
       <div style={{ textAlign: 'center' }}>
         <div style={{ ...labelStyle, color: C.cyan }}>ARCANE ASCENSION · 法阵强化</div>
         <h2
+          id="gm-upgrade-title"
           style={{
             margin: '6px 0 4px',
             fontSize: 24,
@@ -1249,6 +1230,8 @@ function UpgradeModal({
           const fingerBadge = UPGRADE_FINGER_BADGES[idx];
           const hovering = activeIndex === idx;
           const progress = hovering ? activeProgress : 0;
+          const ownedEntry = hud.ownedUpgrades.find((u) => u.id === card.id);
+          const currentLevel = ownedEntry ? (ownedEntry.count ?? 1) : 0;
           return (
             <div
               key={card.id}
@@ -1396,6 +1379,26 @@ function UpgradeModal({
                 <div style={{ fontSize: 17, fontWeight: 800, color: C.text, textAlign: 'center', letterSpacing: '0.04em' }}>
                   {card.title}
                 </div>
+                {currentLevel > 0 ? (
+                  <div style={{ marginTop: 6, textAlign: 'center' }}>
+                    <span
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        padding: '2px 9px',
+                        borderRadius: 999,
+                        fontFamily: MONO_STACK,
+                        fontSize: 10.5,
+                        fontWeight: 800,
+                        color: '#1A1204',
+                        background: 'linear-gradient(120deg, #FFE7A8, #FFD166)',
+                        boxShadow: '0 0 12px rgba(255, 209, 102, 0.4)',
+                      }}
+                    >
+                      Lv.{currentLevel} → Lv.{currentLevel + 1}
+                    </span>
+                  </div>
+                ) : null}
                 <div className="gm-upgrade-desc" style={{ marginTop: 10, fontSize: 12, color: '#B9CAE6', lineHeight: 1.65, minHeight: 62 }}>
                   {card.desc}
                 </div>
@@ -1462,7 +1465,8 @@ function UpgradeModal({
 }
 
 function deriveRank(hud: HudSnapshotV3): { rank: 'S' | 'A' | 'B' | 'C'; tone: string } {
-  const cleared = hud.waveIndex >= hud.totalWaves;
+  // 需击败第 3 波 Boss 并进入下一周目（waveIndex > totalWaves）才算真正通关
+  const cleared = hud.waveIndex > hud.totalWaves;
   if ((cleared && hud.score >= 3500) || hud.score >= 6000 || hud.maxCombo >= 28) {
     return { rank: 'S', tone: '#FFD166' };
   }
@@ -1492,23 +1496,37 @@ function deriveBuildTitle(owned: UpgradeCardOption[], grazeCount: number, maxCom
 
 function GameOverCard({
   hud,
+  personalBest,
+  newRecords,
   onRestart,
+  onReturnToTitle,
 }: {
   hud: HudSnapshotV3;
+  personalBest?: PersonalBest;
+  newRecords?: NewRecordFlags;
   onRestart: () => void;
+  onReturnToTitle?: () => void;
 }): React.ReactElement {
   const owned = hud.ownedUpgrades;
   const maxCombo = hud.maxCombo;
   const title = deriveBuildTitle(owned, hud.grazeCount, maxCombo);
   const rank = deriveRank(hud);
+  const totalWaves = Math.max(1, hud.totalWaves);
+  const waveValue =
+    hud.waveIndex > totalWaves
+      ? `周目 ${Math.floor((hud.waveIndex - 1) / totalWaves) + 1} · 第 ${((hud.waveIndex - 1) % totalWaves) + 1}/${totalWaves} 波`
+      : `第 ${hud.waveIndex}/${totalWaves} 波`;
   const stats = [
-    { label: '抵达波次', value: `第 ${hud.waveIndex}/${hud.totalWaves} 波`, color: C.cyan },
-    { label: '击败敌人', value: String(hud.kills), color: C.text },
-    { label: '最高连击', value: String(maxCombo), color: C.purple },
-    { label: '总分', value: hud.score.toLocaleString('zh-CN'), color: C.gold },
+    { label: '抵达波次', value: waveValue, color: C.cyan, isNew: Boolean(newRecords?.wave) },
+    { label: '击败敌人', value: String(hud.kills), color: C.text, isNew: false },
+    { label: '最高连击', value: String(maxCombo), color: C.purple, isNew: Boolean(newRecords?.combo) },
+    { label: '总分', value: hud.score.toLocaleString('zh-CN'), color: C.gold, isNew: Boolean(newRecords?.score) },
   ];
   return (
     <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="gm-gameover-title"
       style={{
         position: 'absolute',
         inset: 0,
@@ -1555,17 +1573,42 @@ function GameOverCard({
           >
             {rank.rank}
           </div>
-          <h2
-            style={{
-              margin: '6px 0 4px',
-              fontSize: 26,
-              fontWeight: 800,
-              letterSpacing: '0.08em',
-              color: '#FFF4D2',
-            }}
-          >
-            本局战绩 · {rank.rank} 级
-          </h2>
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', justifyContent: 'center' }}>
+            <h2
+              id="gm-gameover-title"
+              style={{
+                margin: '6px 0 4px',
+                fontSize: 26,
+                fontWeight: 800,
+                letterSpacing: '0.08em',
+                color: '#FFF4D2',
+              }}
+            >
+              本局战绩 · {rank.rank} 级
+            </h2>
+            {newRecords?.any ? (
+              <span
+                style={{
+                  padding: '3px 10px',
+                  borderRadius: 999,
+                  fontSize: 12,
+                  fontWeight: 900,
+                  color: '#1A1204',
+                  background: 'linear-gradient(120deg, #FFF1C2, #FFD166)',
+                  boxShadow: '0 0 16px rgba(255, 209, 102, 0.65)',
+                }}
+              >
+                ✦ 新纪录
+              </span>
+            ) : null}
+          </div>
+          {personalBest && personalBest.score > 0 ? (
+            <div style={{ marginTop: 4, fontSize: 11.5, color: C.dim }}>
+              历史最高分 <span style={{ fontFamily: MONO_STACK, color: C.gold }}>{personalBest.score.toLocaleString('zh-CN')}</span>
+              {' · '}最高波次 <span style={{ fontFamily: MONO_STACK, color: C.cyan }}>第 {personalBest.wave} 波</span>
+              {' · '}最高连击 <span style={{ fontFamily: MONO_STACK, color: '#DB8CFF' }}>{personalBest.combo}</span>
+            </div>
+          ) : null}
         </div>
 
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 16 }}>
@@ -1579,12 +1622,27 @@ function GameOverCard({
                     padding: '12px 12px',
                     borderRadius: 10,
                     background: 'rgba(7, 11, 25, 0.62)',
-                    border: '1px solid rgba(0, 240, 255, 0.16)',
+                    border: '1px solid rgba(255, 209, 102, 0.22)',
                     gridColumn: stat.label === '总分' ? 'span 2' : undefined,
-                    borderColor: 'rgba(255, 209, 102, 0.22)',
                   }}
                 >
-                  <div style={labelStyle}>{stat.label}</div>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                    <span style={labelStyle}>{stat.label}</span>
+                    {stat.isNew ? (
+                      <span
+                        style={{
+                          padding: '1px 6px',
+                          borderRadius: 999,
+                          fontSize: 9.5,
+                          fontWeight: 800,
+                          color: '#1A1204',
+                          background: C.gold,
+                        }}
+                      >
+                        新纪录
+                      </span>
+                    ) : null}
+                  </div>
                   <div
                     style={{
                       marginTop: 5,
@@ -1671,10 +1729,15 @@ function GameOverCard({
           </div>
         </div>
 
-        <div style={{ display: 'flex', justifyContent: 'center', marginTop: 22 }}>
-          <ActionButton onClick={onRestart} variant="primary" style={{ minWidth: 220 }}>
+        <div style={{ display: 'flex', justifyContent: 'center', gap: 12, flexWrap: 'wrap', marginTop: 22 }}>
+          <ActionButton onClick={onRestart} variant="primary" style={{ minWidth: 200 }}>
             立即再战
           </ActionButton>
+          {onReturnToTitle ? (
+            <ActionButton onClick={onReturnToTitle} variant="ghost" style={{ minWidth: 140 }}>
+              返回标题
+            </ActionButton>
+          ) : null}
         </div>
       </div>
     </div>
@@ -1687,6 +1750,8 @@ export function HudOverlay({
   onStartMouse,
   onTogglePause,
   onRestart,
+  onReturnToTitle,
+  onTriggerUltimate,
   onToggleDebug,
   debugOpen,
   onSkipTutorial,
@@ -1694,29 +1759,44 @@ export function HudOverlay({
   onSelectUpgrade,
   onToggleMute,
   muted = false,
+  startingGesture = false,
+  personalBest,
+  newRecords,
   showVideoPreview = true,
   debug,
 }: HudOverlayProps): React.ReactElement {
   const hud = coerceHudV3(rawHud, debug);
   const hpRatio = hud.maxHp > 0 ? hud.hp / hud.maxHp : 0;
   const ultRatio = hud.ultMaxCharge > 0 ? hud.ultCharge / hud.ultMaxCharge : 0;
-  const wave = WAVE_CONFIGS.find((w) => w.wave === hud.waveIndex);
-  const waveName = wave?.name ?? '未知法阵';
-  const waveProgress =
-    wave && wave.durationSec > 0
+  const totalWaves = Math.max(1, WAVE_CONFIGS.length);
+  const safeWaveIndex = Math.max(1, hud.waveIndex);
+  const waveSlot = (safeWaveIndex - 1) % totalWaves;
+  const loopIndex = Math.floor((safeWaveIndex - 1) / totalWaves) + 1;
+  const waveInLoop = waveSlot + 1;
+  const wave = WAVE_CONFIGS[waveSlot];
+  const isBossFight = Boolean(hud.boss?.active);
+  const waveBadgeText =
+    loopIndex > 1
+      ? `LOOP ${loopIndex} · WAVE ${waveInLoop}/${totalWaves}`
+      : `WAVE ${waveInLoop}/${totalWaves}`;
+  const waveName = isBossFight ? '奥术核心降临' : (wave?.name ?? '奥术法阵');
+  const waveProgress = isBossFight
+    ? clamp01(1 - (hud.boss!.maxHp > 0 ? hud.boss!.hp / hud.boss!.maxHp : 0))
+    : wave && wave.durationSec > 0
       ? clamp01(1 - hud.waveRemainingSec / wave.durationSec)
       : 0;
-  const waveSeconds = Math.max(0, Math.ceil(hud.waveRemainingSec));
+  const waveTimerLabel = isBossFight ? 'BOSS 战' : `${Math.max(0, Math.ceil(hud.waveRemainingSec))}s`;
   const tutorialActive = hud.tutorial.active && hud.phase === 'playing';
   const pipVisible = showVideoPreview && hud.cameraReady;
 
   if (hud.phase === 'title') {
     return (
       <div style={{ position: 'fixed', inset: 0, zIndex: 20, pointerEvents: 'none', fontFamily: FONT_STACK, color: C.text, userSelect: 'none' }}>
-        <style>{KEYFRAMES}</style>
         <TitleScreen
           hud={hud}
           muted={muted}
+          startingGesture={startingGesture}
+          personalBest={personalBest}
           onStartGesture={onStartGesture}
           onStartMouse={onStartMouse}
           onReplayTutorial={onReplayTutorial}
@@ -1739,8 +1819,6 @@ export function HudOverlay({
         background: 'transparent',
       }}
     >
-      <style>{KEYFRAMES}</style>
-
       <TutorialBar hud={hud} onSkipTutorial={onSkipTutorial} />
       <BossBar
         hud={hud}
@@ -1776,19 +1854,29 @@ export function HudOverlay({
             height={8}
           />
           {hud.ultReady ? (
-            <div className="gm-ult-prompt">握拳蓄力 → 张掌奥义</div>
+            <div className="gm-ult-prompt">
+              {hud.inputMode === 'gesture' ? '握拳蓄力 → 张掌奥义' : '按 E / F / 右键或点击大招环清屏'}
+            </div>
           ) : null}
         </div>
 
         <div className="gm-panel gm-wave" style={{ textAlign: 'center' }}>
-          <div className="gm-wave-badge">WAVE {hud.waveIndex}/{hud.totalWaves}</div>
+          <div className="gm-wave-badge">{waveBadgeText}</div>
           <div className="gm-stat" style={{ marginTop: 4, fontFamily: MONO_STACK, fontSize: 18, fontWeight: 800, color: C.text }}>
-            {hud.waveIndex}/{hud.totalWaves}
+            {loopIndex > 1 ? `L${loopIndex} · ${waveInLoop}/${totalWaves}` : `${waveInLoop}/${totalWaves}`}
           </div>
-          <div style={{ marginTop: 2, fontSize: 12, fontWeight: 700, color: C.cyan }}>{waveName}</div>
-          <div className="gm-stat" style={{ marginTop: 4, fontFamily: MONO_STACK, fontSize: 11, color: C.gold }}>{waveSeconds}s</div>
+          <div style={{ marginTop: 2, fontSize: 12, fontWeight: 700, color: isBossFight ? '#FF8AA8' : C.cyan }}>
+            {waveName}
+          </div>
+          <div className="gm-stat" style={{ marginTop: 4, fontFamily: MONO_STACK, fontSize: 11, color: isBossFight ? C.red : C.gold }}>
+            {waveTimerLabel}
+          </div>
           <div style={{ marginTop: 6 }}>
-            <Bar value={waveProgress} color={`linear-gradient(90deg, ${C.cyan}, ${C.purple})`} height={4} />
+            <Bar
+              value={waveProgress}
+              color={isBossFight ? `linear-gradient(90deg, ${C.red}, ${C.purple})` : `linear-gradient(90deg, ${C.cyan}, ${C.purple})`}
+              height={4}
+            />
           </div>
         </div>
 
@@ -1852,12 +1940,23 @@ export function HudOverlay({
               height={4}
             />
           </div>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 8 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 8, gap: 6 }}>
             <span className="gm-stat" style={{ fontSize: 10.5, color: C.dim }}>
               击杀 <span style={{ color: C.text, fontFamily: MONO_STACK }}>{hud.kills}</span>
               {' · '}擦弹 <span style={{ color: C.gold, fontFamily: MONO_STACK }}>{hud.grazeCount}</span>
             </span>
-            <div style={{ display: 'flex', gap: 6 }}>
+            <div style={{ display: 'flex', gap: 5 }}>
+              {onToggleMute ? (
+                <button
+                  type="button"
+                  onClick={onToggleMute}
+                  style={{ ...smallBtnStyle, padding: '5px 8px', whiteSpace: 'nowrap' }}
+                  aria-label={muted ? '取消静音' : '静音'}
+                  title={muted ? '取消静音 (M)' : '静音 (M)'}
+                >
+                  {muted ? '🔇' : '🔊'}
+                </button>
+              ) : null}
               <button
                 type="button"
                 onClick={onTogglePause}
@@ -1883,8 +1982,8 @@ export function HudOverlay({
         </div>
       </div>
 
-      {/* 左下：握拳清屏大招环形指示器 */}
-      <UltRing hud={hud} inputMode={hud.inputMode} />
+      {/* 左下：清屏大招环形指示器（满能时可点击/触屏释放） */}
+      <UltRing hud={hud} inputMode={hud.inputMode} onTriggerUltimate={onTriggerUltimate} />
 
       {/* 右下：实时手势状态徽章（位于摄像头画中画上方） */}
       <GestureBadge hud={hud} pipVisible={pipVisible} />
@@ -1938,6 +2037,9 @@ export function HudOverlay({
       {/* 暂停浮层 */}
       {hud.phase === 'paused' ? (
         <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="gm-pause-title"
           style={{
             position: 'absolute',
             inset: 0,
@@ -1949,23 +2051,45 @@ export function HudOverlay({
             pointerEvents: 'auto',
           }}
         >
-          <div style={{ ...glassStyle, width: 'min(380px, calc(100vw - 32px))', padding: '28px 28px 24px', textAlign: 'center' }}>
+          <div style={{ ...glassStyle, width: 'min(400px, calc(100vw - 32px))', padding: '28px 24px 24px', textAlign: 'center' }}>
             <div style={{ ...labelStyle, color: C.cyan }}>PAUSED · 法阵静止</div>
-            <h2 style={{ margin: '8px 0 20px', fontSize: 24, fontWeight: 800, color: C.text }}>施法已暂停</h2>
-            <div style={{ display: 'flex', gap: 12, justifyContent: 'center' }}>
-              <ActionButton onClick={onTogglePause} variant="primary">
+            <h2 id="gm-pause-title" style={{ margin: '8px 0 20px', fontSize: 24, fontWeight: 800, color: C.text }}>
+              施法已暂停
+            </h2>
+            <div style={{ display: 'flex', gap: 10, justifyContent: 'center', flexWrap: 'wrap' }}>
+              <ActionButton onClick={onTogglePause} variant="primary" style={{ minWidth: 112 }}>
                 继续
               </ActionButton>
-              <ActionButton onClick={onRestart} variant="secondary">
+              <ActionButton onClick={onRestart} variant="secondary" style={{ minWidth: 112 }}>
                 重开
               </ActionButton>
+            </div>
+            <div style={{ display: 'flex', gap: 10, justifyContent: 'center', flexWrap: 'wrap', marginTop: 12 }}>
+              {onToggleMute ? (
+                <ActionButton onClick={onToggleMute} variant="ghost" style={{ padding: '8px 14px', fontSize: 12.5 }}>
+                  {muted ? '🔇 音效关' : '🔊 音效开'}
+                </ActionButton>
+              ) : null}
+              {onReturnToTitle ? (
+                <ActionButton onClick={onReturnToTitle} variant="ghost" style={{ padding: '8px 14px', fontSize: 12.5 }}>
+                  返回标题
+                </ActionButton>
+              ) : null}
             </div>
           </div>
         </div>
       ) : null}
 
       {/* 结算战绩页 */}
-      {hud.phase === 'gameover' ? <GameOverCard hud={hud} onRestart={onRestart} /> : null}
+      {hud.phase === 'gameover' ? (
+        <GameOverCard
+          hud={hud}
+          personalBest={personalBest}
+          newRecords={newRecords}
+          onRestart={onRestart}
+          onReturnToTitle={onReturnToTitle}
+        />
+      ) : null}
 
       {/* 波次间 3 选 1 强化卡片层 */}
       <UpgradeModal hud={hud} onSelectUpgrade={onSelectUpgrade} />

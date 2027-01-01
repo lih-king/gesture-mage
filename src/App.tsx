@@ -1,23 +1,25 @@
 import * as React from 'react';
-import {
-  DEFAULT_GAME_CONFIG,
-  DEFAULT_GAME_CONFIG_V2,
-  UPGRADE_CARDS,
-} from './config/gameConfig';
+import { DEFAULT_GAME_CONFIG } from './config/gameConfig';
 import type {
   DebugSnapshot,
   GameConfig,
   GameConfigPatch,
   GameEngineBridge,
+  GamePhase,
   GesturePose,
   HudSnapshot,
   HudSnapshotV2,
   HudSnapshotV3,
   InputModeOverride,
-  TutorialStep,
-  UpgradeCardOption,
 } from './types/game';
 import { createGameEngineBridge } from './game/engine';
+import {
+  EMPTY_NEW_RECORDS,
+  loadPersonalBest,
+  recordRunResult,
+  type NewRecordFlags,
+  type PersonalBest,
+} from './game/records';
 import { DebugDrawer } from './ui/DebugDrawer';
 import { HudOverlay } from './ui/HudOverlay';
 import { drawHandOverlay } from './vision/handOverlay';
@@ -29,25 +31,8 @@ export interface AppProps {
   showVideoPreview?: boolean;
 }
 
-const TUTORIAL_STORAGE_KEY = 'mage_tutorial_done';
 const clamp01 = (value: number): number =>
   Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : 0;
-
-function readTutorialDone(): boolean {
-  try {
-    return window.localStorage.getItem(TUTORIAL_STORAGE_KEY) === '1';
-  } catch {
-    return false;
-  }
-}
-
-function writeTutorialDone(): void {
-  try {
-    window.localStorage.setItem(TUTORIAL_STORAGE_KEY, '1');
-  } catch {
-    // 隐私模式或存储受限时忽略。
-  }
-}
 
 function mergeConfig(base: GameConfig, patch: GameConfigPatch): GameConfig {
   return {
@@ -130,6 +115,7 @@ export function normalizeHudV3(
   return {
     ...base,
     activeGesture: v3.activeGesture ?? base.activeGesture,
+    isHandTracked: Boolean(v3.isHandTracked ?? debug?.isHandTracked ?? false),
     ultCharging: Boolean(v3.ultCharging),
     ultChargeHoldRatio: clamp01(v3.ultChargeHoldRatio ?? 0),
     ultReadyToRelease: Boolean(v3.ultReadyToRelease),
@@ -140,14 +126,6 @@ export function normalizeHudV3(
     },
   };
 }
-
-interface AppTutorialState {
-  active: boolean;
-  step: TutorialStep;
-  progress: number;
-}
-
-const DONE_TUTORIAL: AppTutorialState = { active: false, step: 'done', progress: 1 };
 
 export function App({ engine = null, showVideoPreview = false }: AppProps): React.ReactElement {
   const canvasRef = React.useRef<HTMLCanvasElement | null>(null);
@@ -166,22 +144,20 @@ export function App({ engine = null, showVideoPreview = false }: AppProps): Reac
   const [config, setConfig] = React.useState<GameConfig>(DEFAULT_GAME_CONFIG);
   const [debugOpen, setDebugOpen] = React.useState(false);
   const [videoPreview, setVideoPreview] = React.useState(showVideoPreview);
-  const [uiInputMode, setUiInputMode] = React.useState<'gesture' | 'mouse_keyboard'>('mouse_keyboard');
   const [muted, setMuted] = React.useState(() => activeEngine.getMuted?.() ?? false);
-  const [appTutorial, setAppTutorial] = React.useState<AppTutorialState>(DONE_TUTORIAL);
-  const [ownedUpgrades, setOwnedUpgrades] = React.useState<
-    Array<UpgradeCardOption & { count?: number }>
-  >([]);
+  const [startingGesture, setStartingGesture] = React.useState(false);
+  const [personalBest, setPersonalBest] = React.useState<PersonalBest>(() => loadPersonalBest());
+  const [newRecords, setNewRecords] = React.useState<NewRecordFlags>(EMPTY_NEW_RECORDS);
 
-  const tutorialEverStartedRef = React.useRef(false);
-  const lastPointerRef = React.useRef<{ x: number; y: number } | null>(null);
-  const tutorialRef = React.useRef(appTutorial);
-  tutorialRef.current = appTutorial;
+  const startSeqRef = React.useRef(0);
+  const prevPhaseRef = React.useRef<GamePhase>(hud.phase);
 
-  const v2Hud = React.useMemo(() => normalizeHudV2(hud, debug), [hud, debug]);
-  const v3Hud = React.useMemo(() => normalizeHudV3(hud, debug), [hud, debug]);
-  const tutorialActiveRef = React.useRef(v2Hud.tutorial.active || appTutorial.active);
-  tutorialActiveRef.current = v2Hud.tutorial.active || appTutorial.active;
+  const v3Hud = React.useMemo(
+    () => normalizeHudV3(hud, debugOpen ? debug : undefined),
+    [hud, debugOpen, debug],
+  );
+  const hudRef = React.useRef(v3Hud);
+  hudRef.current = v3Hud;
 
   React.useEffect(() => {
     const canvas = canvasRef.current;
@@ -189,7 +165,11 @@ export function App({ engine = null, showVideoPreview = false }: AppProps): Reac
     if (!canvas || !video) return;
     activeEngine.mount(canvas, video);
     return () => {
-      activeEngine.unmount?.();
+      if (activeEngine.dispose) {
+        activeEngine.dispose();
+      } else {
+        activeEngine.unmount?.();
+      }
     };
   }, [activeEngine]);
 
@@ -199,7 +179,6 @@ export function App({ engine = null, showVideoPreview = false }: AppProps): Reac
         activeEngine.getHudSnapshotV2?.() ??
         activeEngine.getHudSnapshot(),
     );
-    setDebug(activeEngine.getDebugSnapshot());
     setMuted(activeEngine.getMuted?.() ?? false);
   }, [activeEngine]);
 
@@ -208,10 +187,6 @@ export function App({ engine = null, showVideoPreview = false }: AppProps): Reac
     const unsubscribe = activeEngine.subscribe?.(
       (snapshot: HudSnapshot | HudSnapshotV2 | HudSnapshotV3) => {
         setHud(snapshot);
-        const next = snapshot as HudSnapshotV2;
-        if (next.inputMode === 'gesture' && next.activeGesture !== 'none') {
-          setUiInputMode('gesture');
-        }
       },
     );
     if (typeof unsubscribe === 'function') return unsubscribe;
@@ -226,84 +201,95 @@ export function App({ engine = null, showVideoPreview = false }: AppProps): Reac
     return () => window.clearInterval(timer);
   }, [activeEngine]);
 
+  // 仅在调试面板打开时拉取 DebugSnapshot，关闭时完全零轮询开销。
   React.useEffect(() => {
+    if (!debugOpen) return;
+    setDebug(activeEngine.getDebugSnapshot());
     const timer = window.setInterval(() => {
       setDebug(activeEngine.getDebugSnapshot());
-    }, debugOpen ? 120 : 250);
+    }, 120);
     return () => window.clearInterval(timer);
   }, [activeEngine, debugOpen]);
 
-  const beginTutorial = React.useCallback(() => {
-    tutorialEverStartedRef.current = true;
-    setAppTutorial({ active: true, step: 'move', progress: 0 });
-  }, []);
-
+  // 结算进入 gameover 时更新个人最佳纪录，开新局或回标题时清空本局新纪录标记。
   React.useEffect(() => {
-    if (tutorialEverStartedRef.current && appTutorial.step === 'done') {
-      writeTutorialDone();
+    const prevPhase = prevPhaseRef.current;
+    prevPhaseRef.current = v3Hud.phase;
+    if (v3Hud.phase === 'gameover' && prevPhase !== 'gameover') {
+      setPersonalBest((prevBest) => {
+        const { best, flags } = recordRunResult(prevBest, {
+          score: v3Hud.score,
+          wave: v3Hud.waveIndex,
+          maxCombo: v3Hud.maxCombo,
+        });
+        setNewRecords(flags);
+        return best;
+      });
+    } else if (v3Hud.phase === 'playing' && prevPhase !== 'playing' && prevPhase !== 'paused') {
+      setNewRecords(EMPTY_NEW_RECORDS);
+    } else if (v3Hud.phase === 'title') {
+      setNewRecords(EMPTY_NEW_RECORDS);
     }
-  }, [appTutorial.step]);
+  }, [v3Hud.phase, v3Hud.score, v3Hud.waveIndex, v3Hud.maxCombo]);
 
   const skipTutorial = React.useCallback(() => {
-    tutorialEverStartedRef.current = false;
-    writeTutorialDone();
-    setAppTutorial(DONE_TUTORIAL);
     activeEngine.skipTutorial?.();
   }, [activeEngine]);
 
-  const advanceTutorial = React.useCallback((step: TutorialStep, amount: number) => {
-    setAppTutorial((prev) => {
-      if (!prev.active || prev.step !== step) return prev;
-      const progress = prev.progress + amount;
-      if (progress < 1) return { ...prev, progress: clamp01(progress) };
-      const order: TutorialStep[] = ['move', 'cast', 'clear', 'done'];
-      const nextStep = order[order.indexOf(step) + 1] ?? 'done';
-      if (nextStep === 'done') return DONE_TUTORIAL;
-      return { active: true, step: nextStep, progress: 0 };
-    });
-  }, []);
-
-  const maybeStartAppTutorial = React.useCallback(() => {
-    if (DEFAULT_GAME_CONFIG_V2.skipTutorialByDefault) return;
-    // 引擎已接入 v2 / v3 HUD / 教学状态机时完全交由引擎驱动。
-    if (activeEngine.getHudSnapshotV2 || activeEngine.getHudSnapshotV3) return;
-    if (!readTutorialDone()) beginTutorial();
-  }, [activeEngine, beginTutorial]);
-
   const handleStartGesture = React.useCallback(
     (opts?: { replayTutorial?: boolean }) => {
-      void Promise.resolve(activeEngine.startGesture(opts)).catch(() => {
-        // 摄像头权限或设备异常由引擎写入 hud.cameraError 反馈给开始页。
-      });
-      if (opts?.replayTutorial) beginTutorial();
-      else maybeStartAppTutorial();
+      const seq = ++startSeqRef.current;
+      setStartingGesture(true);
+      void Promise.resolve(activeEngine.startGesture(opts))
+        .catch(() => {
+          // 摄像头权限或设备异常由引擎写入 hud.cameraError 反馈给开始页。
+        })
+        .finally(() => {
+          if (startSeqRef.current === seq) {
+            setStartingGesture(false);
+          }
+        });
     },
-    [activeEngine, beginTutorial, maybeStartAppTutorial],
+    [activeEngine],
   );
 
   const handleStartMouse = React.useCallback(
     (opts?: { replayTutorial?: boolean }) => {
+      startSeqRef.current += 1;
+      setStartingGesture(false);
       activeEngine.startMouse(opts);
-      if (opts?.replayTutorial) beginTutorial();
-      else maybeStartAppTutorial();
     },
-    [activeEngine, beginTutorial, maybeStartAppTutorial],
+    [activeEngine],
   );
 
   const handleReplayTutorial = React.useCallback(() => {
+    startSeqRef.current += 1;
+    setStartingGesture(false);
     if (activeEngine.replayTutorial) {
       activeEngine.replayTutorial();
       return;
     }
-    handleStartMouse({ replayTutorial: true });
-  }, [activeEngine, handleStartMouse]);
+    activeEngine.startMouse({ replayTutorial: true });
+  }, [activeEngine]);
 
   const handleTogglePause = React.useCallback(() => {
     activeEngine.togglePause();
   }, [activeEngine]);
 
   const handleRestart = React.useCallback(() => {
+    startSeqRef.current += 1;
+    setStartingGesture(false);
     activeEngine.restart();
+  }, [activeEngine]);
+
+  const handleReturnToTitle = React.useCallback(() => {
+    startSeqRef.current += 1;
+    setStartingGesture(false);
+    activeEngine.returnToTitle?.();
+  }, [activeEngine]);
+
+  const handleTriggerUltimate = React.useCallback(() => {
+    activeEngine.triggerUltimate?.();
   }, [activeEngine]);
 
   const handleToggleDebug = React.useCallback(() => {
@@ -312,18 +298,6 @@ export function App({ engine = null, showVideoPreview = false }: AppProps): Reac
 
   const handleSelectUpgrade = React.useCallback(
     (upgradeId: string) => {
-      const card = UPGRADE_CARDS.find((item) => item.id === upgradeId);
-      if (card) {
-        setOwnedUpgrades((prev) => {
-          const existing = prev.find((item) => item.id === card.id);
-          if (existing) {
-            return prev.map((item) =>
-              item.id === card.id ? { ...item, count: (item.count ?? 1) + 1 } : item,
-            );
-          }
-          return [...prev, { ...card, count: 1 }];
-        });
-      }
       activeEngine.selectUpgrade?.(upgradeId);
     },
     [activeEngine],
@@ -356,41 +330,8 @@ export function App({ engine = null, showVideoPreview = false }: AppProps): Reac
     [activeEngine],
   );
 
-  // 监听指针活动：自动切换 inputMode 显示，并驱动 App 层 3 步教学。
-  React.useEffect(() => {
-    const onPointerMove = (event: PointerEvent): void => {
-      setUiInputMode('mouse_keyboard');
-      const prev = lastPointerRef.current;
-      lastPointerRef.current = { x: event.clientX, y: event.clientY };
-      if (prev) {
-        const dist = Math.hypot(event.clientX - prev.x, event.clientY - prev.y);
-        if (dist > 2) advanceTutorial('move', Math.min(0.16, dist / 90));
-      }
-    };
-    const onPointerDown = (event: PointerEvent): void => {
-      setUiInputMode('mouse_keyboard');
-      if (event.button === 0) advanceTutorial('cast', 0.36);
-      if (event.button === 2) advanceTutorial('clear', 0.5);
-    };
-    window.addEventListener('pointermove', onPointerMove);
-    window.addEventListener('pointerdown', onPointerDown);
-    return () => {
-      window.removeEventListener('pointermove', onPointerMove);
-      window.removeEventListener('pointerdown', onPointerDown);
-    };
-  }, [advanceTutorial]);
-
-  // 手势姿态驱动 App 层教学进度（仅当 App 教学激活时生效）。
-  React.useEffect(() => {
-    if (!appTutorial.active || v2Hud.tutorial.active) return;
-    const gesture = v3Hud.activeGesture;
-    if (gesture === 'palm' || gesture === 'pistol') advanceTutorial('move', 0.12);
-    else if (gesture === 'pinch') advanceTutorial('cast', 0.12);
-    else if (gesture === 'fist' || gesture === 'fist_charge' || gesture === 'palm_release')
-      advanceTutorial('clear', 0.14);
-  }, [v3Hud.activeGesture, v2Hud.tutorial.active, appTutorial.active, advanceTutorial]);
-
-  // 键盘快捷键：ESC（跳过教学 / 暂停）、1/2/3（选卡）、Enter（结算再来一局）、M（静音）。
+  // 键盘快捷键（通过 hudRef 保持监听稳定，避免 10Hz 重复拆装监听器）：
+  // ESC（跳过教学 / 暂停，选卡界面禁用）、P（暂停，选卡界面禁用）、1/2/3（选卡）、Enter（结算再战）、M（静音）。
   React.useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
       const target = event.target as HTMLElement | null;
@@ -401,42 +342,51 @@ export function App({ engine = null, showVideoPreview = false }: AppProps): Reac
         return;
       }
       const key = event.key.toLowerCase();
-      setUiInputMode('mouse_keyboard');
+      const latestHud = hudRef.current;
 
-      if (['w', 'a', 's', 'd', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'].includes(key)) {
-        advanceTutorial('move', 0.28);
-      }
-      if (key === ' ') advanceTutorial('cast', 0.36);
-      if (key === 'e' || key === 'f') advanceTutorial('clear', 0.5);
       if (key === 'm') {
         event.preventDefault();
         event.stopPropagation();
         handleToggleMute();
+        return;
+      }
+
+      if (latestHud.upgradeModal.open) {
+        if (key === '1' || key === '2' || key === '3') {
+          const option = latestHud.upgradeModal.options[Number(key) - 1];
+          if (option) {
+            event.preventDefault();
+            event.stopPropagation();
+            handleSelectUpgrade(option.id);
+          }
+          return;
+        }
+        if (key === 'escape' || key === 'p') {
+          event.preventDefault();
+          event.stopPropagation();
+          return;
+        }
       }
 
       if (key === 'escape') {
         event.preventDefault();
         event.stopPropagation();
-        if (tutorialActiveRef.current) {
+        if (latestHud.tutorial.active && latestHud.phase === 'playing') {
           skipTutorial();
-        } else if (v2Hud.phase === 'playing' || v2Hud.phase === 'paused') {
+        } else if (latestHud.phase === 'playing' || latestHud.phase === 'paused') {
           handleTogglePause();
         }
         return;
       }
 
-      if (v2Hud.upgradeModal.open && ['1', '2', '3'].includes(key)) {
-        const idx = Number(key) - 1;
-        const option = v2Hud.upgradeModal.options[idx];
-        if (option) {
-          event.preventDefault();
-          event.stopPropagation();
-          handleSelectUpgrade(option.id);
-        }
+      if (key === 'p' && (latestHud.phase === 'playing' || latestHud.phase === 'paused')) {
+        event.preventDefault();
+        event.stopPropagation();
+        handleTogglePause();
         return;
       }
 
-      if (key === 'enter' && v2Hud.phase === 'gameover') {
+      if (key === 'enter' && latestHud.phase === 'gameover') {
         event.preventDefault();
         event.stopPropagation();
         handleRestart();
@@ -444,48 +394,30 @@ export function App({ engine = null, showVideoPreview = false }: AppProps): Reac
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [
-    advanceTutorial,
-    handleRestart,
-    handleSelectUpgrade,
-    handleToggleMute,
-    handleTogglePause,
-    skipTutorial,
-    v2Hud.phase,
-    v2Hud.upgradeModal,
-  ]);
+  }, [handleRestart, handleSelectUpgrade, handleToggleMute, handleTogglePause, skipTutorial]);
 
-  const tutorial =
-    activeEngine.getHudSnapshotV2 || activeEngine.getHudSnapshotV3 || v2Hud.tutorial.active
-      ? v2Hud.tutorial
-      : appTutorial;
-  const combinedOwned = [...v2Hud.ownedUpgrades, ...ownedUpgrades].reduce<
-    Array<UpgradeCardOption & { count?: number }>
-  >((acc, card) => {
-    const existing = acc.find((item) => item.id === card.id);
-    if (existing) {
-      existing.count = (existing.count ?? 1) + (card.count ?? 1);
-      return acc;
-    }
-    acc.push({ ...card, count: card.count ?? 1 });
-    return acc;
-  }, []);
-  const hudForOverlay: HudSnapshotV3 = {
-    ...v3Hud,
-    inputMode: uiInputMode,
-    tutorial,
-    ownedUpgrades: combinedOwned,
-  };
-
-  const pipVisible = videoPreview && hud.cameraReady;
-  const pipStatus = debug.isHandTracked ? '● 追踪中' : debug.isTrackingGrace ? '● 缓冲' : '● 未检测到手';
-  const pipStatusColor = debug.isHandTracked ? '#2BFF9B' : debug.isTrackingGrace ? '#FFD166' : '#FF8AA8';
+  const pipVisible = videoPreview && v3Hud.cameraReady && v3Hud.phase !== 'title';
+  const pipDrawingActive = pipVisible && v3Hud.phase === 'playing';
+  const pipStatus = v3Hud.isHandTracked
+    ? '● 追踪中'
+    : v3Hud.isTrackingGrace
+      ? '● 缓冲'
+      : '● 未检测到手';
+  const pipStatusColor = v3Hud.isHandTracked
+    ? '#2BFF9B'
+    : v3Hud.isTrackingGrace
+      ? '#FFD166'
+      : '#FF8AA8';
 
   React.useEffect(() => {
-    if (!pipVisible) return;
+    if (!pipDrawingActive) return;
     let rafId = 0;
     let lastDrawMs = 0;
     const draw = (now: number): void => {
+      if (document.hidden) {
+        rafId = 0;
+        return;
+      }
       if (now - lastDrawMs >= 66) {
         lastDrawMs = now;
         const canvas = pipCanvasRef.current;
@@ -505,9 +437,28 @@ export function App({ engine = null, showVideoPreview = false }: AppProps): Reac
       }
       rafId = requestAnimationFrame(draw);
     };
-    rafId = requestAnimationFrame(draw);
-    return () => cancelAnimationFrame(rafId);
-  }, [activeEngine, pipVisible]);
+    const startLoop = (): void => {
+      if (!document.hidden && rafId === 0) {
+        rafId = requestAnimationFrame(draw);
+      }
+    };
+    const onVisibility = (): void => {
+      if (document.hidden) {
+        if (rafId !== 0) {
+          cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+      } else {
+        startLoop();
+      }
+    };
+    startLoop();
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      if (rafId !== 0) cancelAnimationFrame(rafId);
+    };
+  }, [activeEngine, pipDrawingActive]);
 
   return (
     <div
@@ -568,28 +519,38 @@ export function App({ engine = null, showVideoPreview = false }: AppProps): Reac
           <div className="gm-pip-status" style={{ color: pipStatusColor, borderColor: `${pipStatusColor}88` }}>
             {pipStatus}
           </div>
+          {pipVisible ? (
+            <button
+              type="button"
+              className="gm-pip-hide-btn"
+              onClick={() => setVideoPreview(false)}
+              aria-label="隐藏摄像头画中画"
+            >
+              隐藏
+            </button>
+          ) : null}
         </div>
       </div>
 
-      {hud.cameraReady && hud.phase !== 'title' ? (
+      {v3Hud.cameraReady && v3Hud.phase !== 'title' && !videoPreview ? (
         <button
           type="button"
-          className="gm-pip-toggle"
-          onClick={() => setVideoPreview((prev) => !prev)}
-          style={{
-            bottom: videoPreview ? 168 : 14,
-          }}
+          className="gm-pip-show-btn"
+          onClick={() => setVideoPreview(true)}
+          aria-label="显示摄像头画中画"
         >
-          {videoPreview ? '隐藏画中画' : '显示画中画'}
+          显示画中画
         </button>
       ) : null}
 
       <HudOverlay
-        hud={hudForOverlay}
+        hud={v3Hud}
         onStartGesture={handleStartGesture}
         onStartMouse={handleStartMouse}
         onTogglePause={handleTogglePause}
         onRestart={handleRestart}
+        onReturnToTitle={handleReturnToTitle}
+        onTriggerUltimate={handleTriggerUltimate}
         onToggleDebug={handleToggleDebug}
         debugOpen={debugOpen}
         onSkipTutorial={skipTutorial}
@@ -597,15 +558,18 @@ export function App({ engine = null, showVideoPreview = false }: AppProps): Reac
         onSelectUpgrade={handleSelectUpgrade}
         onToggleMute={handleToggleMute}
         muted={muted}
+        startingGesture={startingGesture}
+        personalBest={personalBest}
+        newRecords={newRecords}
         showVideoPreview={videoPreview}
-        debug={debug}
+        debug={debugOpen ? debug : undefined}
       />
 
       <DebugDrawer
         open={debugOpen}
         debug={debug}
         config={config}
-        hud={hudForOverlay}
+        hud={v3Hud}
         onClose={handleToggleDebug}
         onModeOverrideChange={handleModeOverrideChange}
         onForceUltimate={handleForceUltimate}

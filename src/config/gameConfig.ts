@@ -124,7 +124,7 @@ export const UPGRADE_CARDS: UpgradeCardOption[] = [
   {
     id: 'frost_nova',
     title: '霜冻新星',
-    desc: '握拳清屏附加 2.5s 冰冻停火，冻结全场敌弹与敌人。',
+    desc: '清屏附加 2.5s 冰冻停火（叠加 +1s），冻结全场敌弹与敌人。',
     tag: '控场保命',
     rarity: 'epic',
     archetype: 'control',
@@ -133,7 +133,7 @@ export const UPGRADE_CARDS: UpgradeCardOption[] = [
   {
     id: 'wide_pulse',
     title: '扩域冲击',
-    desc: '清屏半径 +40%，握拳清屏冷却 -2s。',
+    desc: '清屏伤害 +20%，自然充能冷却 -2s。',
     tag: '控场保命',
     rarity: 'common',
     archetype: 'control',
@@ -160,7 +160,7 @@ export const UPGRADE_CARDS: UpgradeCardOption[] = [
   {
     id: 'overdrive_combo',
     title: '过载连击',
-    desc: '≥15 连击时射速 +35%，且弹道化作璀璨金色。',
+    desc: '≥15 连击时射速 +35%（叠加 +15%），且弹道化作璀璨金色。',
     tag: '风险收益',
     rarity: 'epic',
     archetype: 'risk',

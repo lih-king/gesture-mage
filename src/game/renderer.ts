@@ -48,6 +48,15 @@ export interface RenderInfo {
 const TAU = Math.PI * 2;
 const WINDUP_SEC = 0.28;
 
+let reducedMotionQuery: MediaQueryList | null = null;
+function prefersReducedMotion(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
+  if (!reducedMotionQuery) {
+    reducedMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+  }
+  return reducedMotionQuery.matches;
+}
+
 const glowSpriteCache = new Map<string, HTMLCanvasElement>();
 const bulletStampCache = new Map<string, HTMLCanvasElement>();
 const starStampCache = new Map<string, HTMLCanvasElement>();
@@ -892,6 +901,26 @@ function drawEnemyBullets(ctx: CanvasRenderingContext2D, world: World): void {
   const frozen = world.frostFreezeSec > 0;
   const t = world.elapsedSec;
 
+  // 批量绘制所有移动中敌弹尾迹（按冰冻/常规样式单次 stroke，大幅减少 draw calls）
+  ctx.save();
+  ctx.strokeStyle = frozen ? 'rgba(103, 232, 249, 0.25)' : 'rgba(255, 42, 95, 0.26)';
+  ctx.lineWidth = 5.1;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  let hasTrail = false;
+  for (const b of world.enemyBullets) {
+    const spd = Math.hypot(b.vx, b.vy);
+    if (spd > 20) {
+      const nx = b.vx / spd;
+      const ny = b.vy / spd;
+      ctx.moveTo(b.x, b.y);
+      ctx.lineTo(b.x - nx * 9, b.y - ny * 9);
+      hasTrail = true;
+    }
+  }
+  if (hasTrail) ctx.stroke();
+  ctx.restore();
+
   for (const b of world.enemyBullets) {
     const kind: EnemyBulletKind = b.bulletKind ?? 'orb';
     const ringColor = frozen
@@ -902,19 +931,6 @@ function drawEnemyBullets(ctx: CanvasRenderingContext2D, world: World): void {
           ? '#FF0099'
           : '#FF2A5F';
     const r = Math.max(5, Math.min(7, b.r));
-
-    const spd = Math.hypot(b.vx, b.vy);
-    if (spd > 20) {
-      const nx = b.vx / spd;
-      const ny = b.vy / spd;
-      ctx.strokeStyle = frozen ? 'rgba(103, 232, 249, 0.25)' : 'rgba(255, 42, 95, 0.26)';
-      ctx.lineWidth = r * 0.85;
-      ctx.lineCap = 'round';
-      ctx.beginPath();
-      ctx.moveTo(b.x, b.y);
-      ctx.lineTo(b.x - nx * 9, b.y - ny * 9);
-      ctx.stroke();
-    }
 
     const stamp = getEnemyBulletStamp(kind, ringColor, r);
     if (stamp) {
@@ -949,17 +965,18 @@ export function renderWorld(
   dpr: number,
 ): void {
   const { width: W, height: H } = world;
+  const reducedMotion = prefersReducedMotion();
   tickAnimeVfx(world);
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, W, H);
   ctx.save();
 
-  if (world.shakeMs > 0) {
+  if (!reducedMotion && world.shakeMs > 0) {
     const s = (world.shakeMs / Math.max(1, cfg.feedback.screenShakeMs)) * cfg.feedback.screenShakeIntensityPx;
     ctx.translate((Math.random() - 0.5) * s * 2, (Math.random() - 0.5) * s * 2);
   }
 
-  if (world.impactFrameMs > 0 && world.phase === 'playing') {
+  if (!reducedMotion && world.impactFrameMs > 0 && world.phase === 'playing') {
     drawImpactFrame(ctx, world);
     ctx.restore();
     return;
@@ -1035,10 +1052,6 @@ export function renderWorld(
     ctx.translate(s.x, s.y);
     if (s.color === '#38bdf8') {
       ctx.globalAlpha = alpha * 0.55;
-      ctx.strokeStyle = '#050814';
-      ctx.lineWidth = 3.4;
-      drawPolygonPath(ctx, 6, s.radius);
-      ctx.stroke();
       ctx.strokeStyle = '#A5F3FC';
       ctx.lineWidth = 2.2;
       drawPolygonPath(ctx, 6, s.radius);
@@ -1056,9 +1069,6 @@ export function renderWorld(
 
         ctx.rotate(world.elapsedSec * 2.2);
         ctx.globalAlpha = alpha * 0.7;
-        ctx.strokeStyle = '#050814';
-        ctx.lineWidth = 3.2;
-        drawHexagram(ctx, s.radius * 0.8);
         ctx.strokeStyle = '#FACC15';
         ctx.lineWidth = 1.8;
         drawHexagram(ctx, s.radius * 0.8);
@@ -1081,12 +1091,6 @@ export function renderWorld(
       const nx = pt.vx / spd;
       const ny = pt.vy / spd;
       const len = Math.min(16, 5 + spd * 0.018);
-      ctx.strokeStyle = '#050814';
-      ctx.lineWidth = pt.size + 1.4;
-      ctx.beginPath();
-      ctx.moveTo(pt.x, pt.y);
-      ctx.lineTo(pt.x - nx * len, pt.y - ny * len);
-      ctx.stroke();
       ctx.strokeStyle = pt.color;
       ctx.lineWidth = pt.size;
       ctx.beginPath();

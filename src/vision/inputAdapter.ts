@@ -34,6 +34,7 @@ export const EMPTY_GESTURE: GestureState = {
 
 const MOVE_KEYS = new Set(['w', 'a', 's', 'd', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright']);
 const KEYBOARD_SPEED_PER_SEC = 0.75;
+const TOUCH_Y_OFFSET_PX = 48;
 
 export class InputAdapter {
   modeOverride: InputModeOverride = 'auto';
@@ -58,33 +59,46 @@ export class InputAdapter {
   private pointerTravel = 0;
   private lastPointerSample: { x: number; y: number } | null = null;
 
-  private onPointerMove = (e: PointerEvent): void => {
-    if (!this.canvas) return;
+  private updatePointerCoords(e: PointerEvent): boolean {
+    if (!this.canvas) return false;
     const r = this.canvas.getBoundingClientRect();
-    if (r.width <= 0 || r.height <= 0) return;
+    if (r.width <= 0 || r.height <= 0) return false;
+    const yOffset = e.pointerType === 'touch' ? TOUCH_Y_OFFSET_PX : 0;
     this.pointerX = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
-    this.pointerY = Math.max(0, Math.min(1, (e.clientY - r.top) / r.height));
+    this.pointerY = Math.max(0, Math.min(1, (e.clientY - yOffset - r.top) / r.height));
     this.pointerInside = true;
+    return true;
+  }
+
+  private onPointerMove = (e: PointerEvent): void => {
+    if (!this.canvas || e.target !== this.canvas) return;
+    if (!this.updatePointerCoords(e)) return;
     const prev = this.lastPointerSample;
     this.lastPointerSample = { x: this.pointerX, y: this.pointerY };
     if (prev) {
       this.pointerTravel += Math.hypot(this.pointerX - prev.x, this.pointerY - prev.y);
     }
-    // 只有玩家主动移动鼠标才接管；停在原地的光标不会把角色瞬移过去
-    if (this.pointerTravel >= 0.035) {
+    // 只有玩家主动移动鼠标或触屏拖动才接管；停在原地的光标不会把角色瞬移过去
+    if (this.pointerTravel >= 0.035 || e.pointerType === 'touch') {
       this.lastPointerActivityMs = performance.now();
       this.gestureLatched = false;
     }
   };
   private onPointerDown = (e: PointerEvent): void => {
+    if (!this.canvas || e.target !== this.canvas) return;
     if (e.pointerType === 'mouse' || e.pointerType === 'pen' || e.pointerType === 'touch') {
-      if (e.button === 0) this.leftDown = true;
+      if (e.pointerType === 'touch') {
+        this.updatePointerCoords(e);
+        this.lastPointerSample = { x: this.pointerX, y: this.pointerY };
+        this.gestureLatched = false;
+      }
+      if (e.button === 0 || e.pointerType === 'touch') this.leftDown = true;
       if (e.button === 2) this.rightDown = true;
       this.lastPointerActivityMs = performance.now();
     }
   };
   private onPointerUp = (e: PointerEvent): void => {
-    if (e.button === 0) this.leftDown = false;
+    if (e.button === 0 || e.pointerType === 'touch') this.leftDown = false;
     if (e.button === 2) this.rightDown = false;
   };
   private onContextMenu = (e: MouseEvent): void => {
@@ -96,7 +110,8 @@ export class InputAdapter {
     if (target && (target.tagName === 'INPUT' || target.tagName === 'SELECT' || target.tagName === 'TEXTAREA')) return;
     if (key === ' ' || key.startsWith('arrow')) e.preventDefault();
     this.keys.add(key);
-    if (MOVE_KEYS.has(key) || key === ' ' || key === 'e' || key === 'f') {
+    // 仅方向移动键更新 lastKeyboardActivityMs，允许鼠标移动同时按 Space/E/F 施法
+    if (MOVE_KEYS.has(key)) {
       this.lastKeyboardActivityMs = performance.now();
       this.gestureLatched = false;
     }

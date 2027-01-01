@@ -52,41 +52,31 @@ function createWorkerCanvas(): OffscreenCanvas {
 
 async function createLandmarker(msg: InitMessage): Promise<Delegate> {
   const canvas = createWorkerCanvas();
-  // Module workers cannot use importScripts, so load the ES-module wasm build.
-  let fileset;
-  let wasmUrl = msg.wasmUrl;
-  try {
-    fileset = await FilesetResolver.forVisionTasks(msg.wasmUrl, true);
-  } catch {
-    wasmUrl = msg.cdnWasmUrl;
-    fileset = await FilesetResolver.forVisionTasks(msg.cdnWasmUrl, true);
-  }
 
-  const build = async (modelAssetPath: string, delegate: Delegate): Promise<HandLandmarker> => {
-    // MediaPipe clears ModuleFactory after each graph start; cached ES imports do not restore it.
-    await restoreModuleFactory(wasmUrl);
-    return HandLandmarker.createFromOptions(fileset, {
-      baseOptions: { modelAssetPath, delegate },
-      canvas,
-      runningMode: 'VIDEO',
-      numHands: 2,
-      minHandDetectionConfidence: 0.2,
-      minHandPresenceConfidence: 0.2,
-      minTrackingConfidence: 0.18,
-    });
-  };
-
-  const attempts: Array<[string, Delegate]> = [
-    [msg.modelUrl, 'GPU'],
-    [msg.modelUrl, 'CPU'],
-    [msg.cdnModelUrl, 'GPU'],
-    [msg.cdnModelUrl, 'CPU'],
+  // FilesetResolver.forVisionTasks 仅拼接路径并不发网络请求，需把 local → CDN WASM/模型组合放在 createFromOptions 的 try/catch 中实测回退。
+  const attempts: Array<{ wasmUrl: string; modelUrl: string; delegate: Delegate }> = [
+    { wasmUrl: msg.wasmUrl, modelUrl: msg.modelUrl, delegate: 'GPU' },
+    { wasmUrl: msg.wasmUrl, modelUrl: msg.modelUrl, delegate: 'CPU' },
+    { wasmUrl: msg.cdnWasmUrl, modelUrl: msg.cdnModelUrl, delegate: 'GPU' },
+    { wasmUrl: msg.cdnWasmUrl, modelUrl: msg.cdnModelUrl, delegate: 'CPU' },
   ];
   let lastError: unknown = null;
-  for (const [model, delegate] of attempts) {
+  for (const attempt of attempts) {
     try {
-      landmarker = await build(model, delegate);
-      return delegate;
+      // Module workers cannot use importScripts, so load the ES-module wasm build.
+      const fileset = await FilesetResolver.forVisionTasks(attempt.wasmUrl, true);
+      // MediaPipe clears ModuleFactory after each graph start; cached ES imports do not restore it.
+      await restoreModuleFactory(attempt.wasmUrl);
+      landmarker = await HandLandmarker.createFromOptions(fileset, {
+        baseOptions: { modelAssetPath: attempt.modelUrl, delegate: attempt.delegate },
+        canvas,
+        runningMode: 'VIDEO',
+        numHands: 2,
+        minHandDetectionConfidence: 0.2,
+        minHandPresenceConfidence: 0.2,
+        minTrackingConfidence: 0.18,
+      });
+      return attempt.delegate;
     } catch (err) {
       lastError = err;
       landmarker = null;

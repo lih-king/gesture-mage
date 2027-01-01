@@ -132,8 +132,10 @@ export type GameConfigPatch = {
 export interface GameEngineBridge {
   /** 挂载渲染画布与摄像头 video 元素，启动主循环。 */
   mount(canvas: HTMLCanvasElement, video: HTMLVideoElement): void;
-  /** 卸载并释放资源（可选）。 */
+  /** 卸载并释放画布事件与循环（可选）。 */
   unmount?(): void;
+  /** 彻底销毁引擎并释放摄像头流、Worker 与音频上下文（可选）。 */
+  dispose?(): void;
   /** 以摄像头手势模式开始游戏（可选传入教学重放参数，兼容 0 参数调用）。 */
   startGesture: (opts?: { replayTutorial?: boolean }) => Promise<void> | void;
   /** 以纯键鼠模式开始游戏（可选传入教学重放参数，兼容 0 参数调用）。 */
@@ -142,6 +144,10 @@ export interface GameEngineBridge {
   togglePause(): void;
   /** 重新开始一局。 */
   restart(): void;
+  /** 返回标题页（可选）。 */
+  returnToTitle?: () => void;
+  /** 触发清屏大招（受满能与教学阶段约束，供移动端点击大招环调用，可选）。 */
+  triggerUltimate?: () => void;
   /** 读取当前 HUD 快照。 */
   getHudSnapshot(): HudSnapshot;
   /** 读取当前调试快照。 */
@@ -250,6 +256,7 @@ export interface GameConfigV2 extends GameConfig {
 
 export interface HudSnapshotV3 extends HudSnapshotV2 {
   activeGesture: ActiveGesture;
+  isHandTracked: boolean;
   ultCharging: boolean;
   ultChargeHoldRatio: number; // 0~1（0.1 对应 250ms 可释放阈值，1.0 对应 2.5s 过载释放）
   ultReadyToRelease: boolean; // 蓄力 >= 250ms 为 true

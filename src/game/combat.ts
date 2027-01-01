@@ -131,12 +131,10 @@ function handleEnemyKilled(world: World, cfg: GameConfigV2, e: Enemy): void {
     spawnDrop(world, e.x + 24, e.y, 'frenzy');
   } else if (e.role === 'crystal') {
     world.hitstopMs = Math.max(world.hitstopMs, cfg.hitstopMs.eliteKill);
-    triggerImpactFrame(world, 34);
     pushFloatingText(world, e.x, e.y - 16, '护盾水晶击破!', '#38bdf8', 1.15, 0.95, true);
     spawnDrop(world, e.x, e.y, 'energy');
   } else if (e.role === 'dasher' || e.type === 'spinner') {
     world.hitstopMs = Math.max(world.hitstopMs, cfg.hitstopMs.eliteKill);
-    triggerImpactFrame(world, 34);
     if (Math.random() < 0.55) spawnDrop(world, e.x, e.y);
   } else if (Math.random() < 0.28) {
     spawnDrop(world, e.x, e.y);
@@ -160,10 +158,11 @@ export function castUltimate(world: World, cfg: GameConfigV2, force = false): bo
       ? Math.hypot(world.width, world.height)
       : cfg.player.ultRadiusPx * (1 + wideStacks * 0.4);
 
-  // 霜冻新星：2.5s 冰冻全场敌弹与敌人
+  // 霜冻新星：2.5s 起，每额外叠加 1 层 +1.0s 冰冻停火
   if (frostStacks > 0) {
-    world.frostFreezeSec = Math.max(world.frostFreezeSec, 2.5);
-    pushFloatingText(world, p.x, p.y - 42, '❄ 霜冻停火 2.5s', '#67e8f9', 1.3, 1.1);
+    const freezeSec = 2.5 + (frostStacks - 1) * 1.0;
+    world.frostFreezeSec = Math.max(world.frostFreezeSec, freezeSec);
+    pushFloatingText(world, p.x, p.y - 42, `❄ 霜冻停火 ${freezeSec.toFixed(1)}s`, '#67e8f9', 1.3, 1.1);
   }
 
   // 对范围内敌人造成伤害
@@ -254,7 +253,7 @@ function triggerChainArc(world: World, cfg: GameConfigV2, sourceEnemy: Enemy, ba
       nearest = other;
     }
   }
-  if (!nearest) return;
+  if (!nearest || nearest.hp <= 0) return;
 
   const arcDmg = baseDmg * 0.5 * chainStacks;
   world.lightningArcs.push({
@@ -268,7 +267,8 @@ function triggerChainArc(world: World, cfg: GameConfigV2, sourceEnemy: Enemy, ba
   const dead = applyDamageToEnemy(world, cfg, nearest, arcDmg, nearest.x, nearest.y);
   spawnBurst(world, nearest.x, nearest.y, 5, 180, 0.22, '#60a5fa', 2.5);
   if (dead) {
-    const idx = world.enemies.findIndex((e) => e.id === nearest!.id);
+    const targetId = nearest.id;
+    const idx = world.enemies.findIndex((e) => e.id === targetId);
     if (idx !== -1) {
       world.enemies.splice(idx, 1);
       handleEnemyKilled(world, cfg, nearest);
@@ -332,9 +332,15 @@ export function resolveCombat(world: World, cfg: GameConfigV2, input: InputFrame
   const bullets = world.playerBullets;
   for (let i = bullets.length - 1; i >= 0; i -= 1) {
     const b = bullets[i];
+    if (!b) continue;
     let removed = false;
     for (let j = world.enemies.length - 1; j >= 0; j -= 1) {
+      if (j >= world.enemies.length) {
+        j = world.enemies.length;
+        continue;
+      }
       const e = world.enemies[j];
+      if (!e || e.hp <= 0) continue;
       if (b.hitIds && b.hitIds.includes(e.id)) continue;
       if (!circlesHit(b.x, b.y, b.r, e.x, e.y, e.radius)) continue;
 
@@ -371,12 +377,13 @@ export function resolveCombat(world: World, cfg: GameConfigV2, input: InputFrame
       world.events.push({ type: 'hit', x: b.x, y: b.y });
 
       if (dead) {
-        world.enemies.splice(j, 1);
+        const idx = world.enemies.indexOf(e);
+        if (idx !== -1) world.enemies.splice(idx, 1);
         handleEnemyKilled(world, cfg, e);
       }
       noteComboCallout(world, comboBefore);
 
-      // 连锁电弧
+      // 连锁电弧（可能击杀其他敌人或 Boss 并引发数组收缩，外层循环开头已做安全边界钳制）
       triggerChainArc(world, cfg, e, b.dmg);
 
       if ((b.pierceLeft ?? 0) > 0) {

@@ -15,6 +15,10 @@ export interface GestureFilterOptions {
   ultEnergyFull?: boolean;
   upgradeModalOpen?: boolean;
   confidence?: number;
+  /** 单调递增推理帧序号；未变化时跳过重复关键点滤波与投票，仅推进时间状态机。 */
+  frameSeq?: number;
+  /** 本次推理的真实时间戳（ms），供 One-Euro 滤波与速度估计使用。 */
+  inferenceTimestampMs?: number;
 }
 
 export interface GestureState {
@@ -76,6 +80,7 @@ const ULT_LOST_CANCEL_MS = 300;
 const PALM_RELEASE_FEEDBACK_MS = 240;
 
 const UPGRADE_CONFIRM_MS = 800;
+const UPGRADE_ARMING_DELAY_MS = 750;
 const UPGRADE_JITTER_TOLERANCE_MS = 120;
 const VOTE_WINDOW_SIZE = 5;
 const VOTE_CONSENSUS_MIN = 4;
@@ -164,8 +169,16 @@ export class GestureFilter {
   private ultChargeHoldMs = 0;
   private pistolCancelMs = 0;
   private palmReleaseFeedbackUntilMs = 0;
+  private pendingUltRelease = false;
+  private lastIsOpenPalmReleaseRaw = false;
+
+  // 推理帧去重
+  private lastFrameSeq = -1;
+  private lastInferenceMs = 0;
 
   // 选卡读条状态
+  private wasUpgradeModalOpen = false;
+  private upgradeArmingMs = 0;
   private lockedFingerCount: 1 | 2 | 3 | null = null;
   private upgradeHoldMs = 0;
   private upgradeJitterMs = 0;
@@ -204,6 +217,12 @@ export class GestureFilter {
     this.ultChargeHoldMs = 0;
     this.pistolCancelMs = 0;
     this.palmReleaseFeedbackUntilMs = 0;
+    this.pendingUltRelease = false;
+    this.lastIsOpenPalmReleaseRaw = false;
+    this.lastFrameSeq = -1;
+    this.lastInferenceMs = 0;
+    this.wasUpgradeModalOpen = false;
+    this.upgradeArmingMs = 0;
     this.resetUpgradeSelection();
     this.tracked = false;
     this.everSeen = false;
@@ -241,18 +260,17 @@ export class GestureFilter {
     return { x: 1 - this.aimX, y: this.aimY };
   }
 
-  /** 丢手前 140ms 按 exp(-8t) 惯性滑行，随后在剩余窗口内减速停稳。 */
+  /** 丢手前 140ms 按帧率无关 exp(-8*dt) 惯性滑行，随后在剩余窗口内减速停稳。 */
   private coastAim(lostElapsedMs: number, dtSec: number): void {
-    const lostSec = Math.max(0, lostElapsedMs / 1000);
-    let decay = Math.exp(-8 * lostSec);
+    let stepDecay = Math.exp(-8 * dtSec);
     if (lostElapsedMs > COAST_FULL_MS) {
       const t = clamp((lostElapsedMs - COAST_FULL_MS) / Math.max(1, MOVE_HOLD_MS - COAST_FULL_MS), 0, 1);
-      decay *= 1 - t;
+      stepDecay *= Math.exp(-12 * t * dtSec);
     }
-    this.aimX = clamp(this.aimX + this.aimVx * dtSec * decay, 0, 1);
-    this.aimY = clamp(this.aimY + this.aimVy * dtSec * decay, 0, 1);
-    this.aimVx *= decay;
-    this.aimVy *= decay;
+    this.aimVx *= stepDecay;
+    this.aimVy *= stepDecay;
+    this.aimX = clamp(this.aimX + this.aimVx * dtSec, 0, 1);
+    this.aimY = clamp(this.aimY + this.aimVy * dtSec, 0, 1);
   }
 
   private computePalmLen(lm: Landmark2D[], use3D: boolean): number {
@@ -338,12 +356,24 @@ export class GestureFilter {
     const upgradeModalOpen = options.upgradeModalOpen ?? false;
     const rawConfidence = options.confidence ?? (landmarks ? 0.9 : 0);
 
-    if (!upgradeModalOpen && (this.lockedFingerCount !== null || this.upgradeHoldMs > 0)) {
+    // 选卡界面刚打开时重置手指投票并启用 750ms 武装延迟，避免战斗枪形 [1,0,0,0] 误选 1 号卡
+    if (upgradeModalOpen && !this.wasUpgradeModalOpen) {
       this.resetUpgradeSelection();
+      this.upgradeArmingMs = UPGRADE_ARMING_DELAY_MS;
+    } else if (!upgradeModalOpen && this.wasUpgradeModalOpen) {
+      this.resetUpgradeSelection();
+      this.upgradeArmingMs = 0;
+      this.poseWindow = [];
+      this.lastVotedPose = 'other';
+      this.lastIsOpenPalmReleaseRaw = false;
     }
+    this.wasUpgradeModalOpen = upgradeModalOpen;
 
     // ---------- 丢手保护：280ms 内继续滑行，不立刻冻结 ----------
     if (!landmarks || landmarks.length < 21) {
+      if (options.frameSeq !== undefined) {
+        this.lastFrameSeq = options.frameSeq;
+      }
       if (this.tracked) {
         this.tracked = false;
         this.lostStartMs = nowMs;
@@ -366,14 +396,19 @@ export class GestureFilter {
         this.ultChargeHoldMs = 0;
         this.fistCandidateMs = 0;
         this.pistolCancelMs = 0;
+        this.pendingUltRelease = false;
         this.poseWindow = [];
       }
 
       if (upgradeModalOpen) {
-        this.upgradeJitterMs += dtMs;
-        if (this.upgradeJitterMs > UPGRADE_JITTER_TOLERANCE_MS) {
-          this.upgradeHoldMs = Math.max(0, this.upgradeHoldMs - dtMs * 1.4);
-          if (this.upgradeHoldMs <= 0) this.lockedFingerCount = null;
+        if (this.upgradeArmingMs > 0) {
+          this.upgradeArmingMs = Math.max(0, this.upgradeArmingMs - dtMs);
+        } else {
+          this.upgradeJitterMs += dtMs;
+          if (this.upgradeJitterMs > UPGRADE_JITTER_TOLERANCE_MS) {
+            this.upgradeHoldMs = Math.max(0, this.upgradeHoldMs - dtMs * 1.4);
+            if (this.upgradeHoldMs <= 0) this.lockedFingerCount = null;
+          }
         }
       }
 
@@ -399,8 +434,8 @@ export class GestureFilter {
         ultReadyToRelease: charging && this.ultChargeHoldMs >= ULT_READY_HOLD_MS,
         moveSpeedWeight: charging ? 0.25 : 1,
         confidence: grace ? Math.max(0, 1 - lostElapsed / Math.max(1, graceMs)) : 0,
-        detectedFingerCount: this.lockedFingerCount,
-        upgradeConfirmProgress: clamp(this.upgradeHoldMs / UPGRADE_CONFIRM_MS, 0, 1),
+        detectedFingerCount: this.upgradeArmingMs > 0 ? null : this.lockedFingerCount,
+        upgradeConfirmProgress: this.upgradeArmingMs > 0 ? 0 : clamp(this.upgradeHoldMs / UPGRADE_CONFIRM_MS, 0, 1),
         upgradeConfirmedIndex: null,
       };
     }
@@ -411,71 +446,121 @@ export class GestureFilter {
     }
     this.everSeen = true;
 
-    // ---------- 1. 掌心加权锚点 + 上移舒适区 + 低延迟 One-Euro ----------
-    const anchor = this.pickMoveAnchor(landmarks);
-    const mirroredX = 1 - anchor.x;
-    const mappedX = clamp((mirroredX - COMFORT_X_MIN) / (COMFORT_X_MAX - COMFORT_X_MIN), 0, 1);
-    const mappedY = clamp((anchor.y - COMFORT_Y_MIN) / (COMFORT_Y_MAX - COMFORT_Y_MIN), 0, 1);
+    const isNewInference = options.frameSeq === undefined || options.frameSeq !== this.lastFrameSeq;
 
-    const prevAimX = this.aimX;
-    const prevAimY = this.aimY;
-    const filteredX = clamp(this.filterX.filter(mappedX, dtSec), 0, 1);
-    const filteredY = clamp(this.filterY.filter(mappedY, dtSec), 0, 1);
-    if (Math.hypot(filteredX - this.aimX, filteredY - this.aimY) >= DEADZONE_NORM) {
-      this.aimX = filteredX;
-      this.aimY = filteredY;
+    // ---------- 1 & 2. 仅在新推理帧更新 One-Euro、速度、特征与手指伸直（避免 120/144Hz 重复投票与速度锯齿） ----------
+    let ext = this.fingerExtended;
+    let isFistRaw = false;
+    let isPistolRaw = false;
+    if (isNewInference) {
+      this.lastFrameSeq = options.frameSeq ?? this.lastFrameSeq + 1;
+      const inferTs = options.inferenceTimestampMs ?? nowMs;
+      const inferDtSec =
+        this.lastInferenceMs > 0
+          ? clamp((inferTs - this.lastInferenceMs) / 1000, 1 / 120, 0.25)
+          : Math.max(dtSec, 1 / 60);
+      this.lastInferenceMs = inferTs;
+
+      const anchor = this.pickMoveAnchor(landmarks);
+      const mirroredX = 1 - anchor.x;
+      const mappedX = clamp((mirroredX - COMFORT_X_MIN) / (COMFORT_X_MAX - COMFORT_X_MIN), 0, 1);
+      const mappedY = clamp((anchor.y - COMFORT_Y_MIN) / (COMFORT_Y_MAX - COMFORT_Y_MIN), 0, 1);
+
+      const prevAimX = this.aimX;
+      const prevAimY = this.aimY;
+      const filteredX = clamp(this.filterX.filter(mappedX, inferDtSec), 0, 1);
+      const filteredY = clamp(this.filterY.filter(mappedY, inferDtSec), 0, 1);
+      if (Math.hypot(filteredX - this.aimX, filteredY - this.aimY) >= DEADZONE_NORM) {
+        this.aimX = filteredX;
+        this.aimY = filteredY;
+      }
+      if (inferDtSec > 1e-4) {
+        this.aimVx = (this.aimX - prevAimX) / inferDtSec;
+        this.aimVy = (this.aimY - prevAimY) / inferDtSec;
+      }
+
+      const use3D = !!worldLandmarks && worldLandmarks.length >= 21;
+      const featLm = use3D ? (worldLandmarks as Landmark2D[]) : landmarks;
+      const dFn = use3D ? dist3 : dist2;
+      const palmLen = this.computePalmLen(featLm, use3D);
+
+      let tipDistSum = 0;
+      for (const tip of FINGER_TIPS) {
+        tipDistSum += dFn(featLm[tip], featLm[WRIST]);
+      }
+      const avgTipRatio = tipDistSum / FINGER_TIPS.length / palmLen;
+      const spreadRatio = dFn(featLm[INDEX_TIP], featLm[PINKY_TIP]) / palmLen;
+      const rawPinch = dFn(featLm[THUMB_TIP], featLm[INDEX_TIP]) / palmLen;
+
+      const ma = g.metricEmaAlpha;
+      this.pinchRatio = this.pinchRatio === null ? rawPinch : this.pinchRatio + ma * (rawPinch - this.pinchRatio);
+      this.fistCurlRatio =
+        this.fistCurlRatio === null ? avgTipRatio : this.fistCurlRatio + ma * (avgTipRatio - this.fistCurlRatio);
+
+      ext = this.updateFingerExtension(landmarks, worldLandmarks);
+      const allFourExtended = ext[0] && ext[1] && ext[2] && ext[3];
+      isPistolRaw = ext[0] && !ext[1] && !ext[2] && !ext[3];
+      isFistRaw =
+        this.combatPhase === 'ULT_CHARGING'
+          ? avgTipRatio < 1.38 && !allFourExtended
+          : avgTipRatio < 1.12 && !(ext[0] && !ext[1] && !ext[2] && !ext[3]);
+      const extendedCount = Number(ext[0]) + Number(ext[1]) + Number(ext[2]) + Number(ext[3]);
+      // 放宽张掌释放判定：改用 avgTipRatio > 1.52 与 spreadRatio > 0.62，避免小指偏短阻塞释放
+      this.lastIsOpenPalmReleaseRaw = extendedCount >= 3 && avgTipRatio > 1.52 && spreadRatio > 0.62;
     }
-    if (dtSec > 1e-4) {
-      this.aimVx = (this.aimX - prevAimX) / dtSec;
-      this.aimVy = (this.aimY - prevAimY) / dtSec;
-    }
 
-    // ---------- 2. 3D 旋转不变特征提取 ----------
-    const use3D = !!worldLandmarks && worldLandmarks.length >= 21;
-    const featLm = use3D ? (worldLandmarks as Landmark2D[]) : landmarks;
-    const dFn = use3D ? dist3 : dist2;
-    const palmLen = this.computePalmLen(featLm, use3D);
-
-    let tipDistSum = 0;
-    let tipDistMin = Number.POSITIVE_INFINITY;
-    for (const tip of FINGER_TIPS) {
-      const d = dFn(featLm[tip], featLm[WRIST]);
-      tipDistSum += d;
-      if (d < tipDistMin) tipDistMin = d;
-    }
-    const avgTipRatio = tipDistSum / FINGER_TIPS.length / palmLen;
-    const minTipRatio = tipDistMin / palmLen;
-    const spreadRatio = dFn(featLm[INDEX_TIP], featLm[PINKY_TIP]) / palmLen;
-    const rawPinch = dFn(featLm[THUMB_TIP], featLm[INDEX_TIP]) / palmLen;
-
-    const ma = g.metricEmaAlpha;
-    this.pinchRatio = this.pinchRatio === null ? rawPinch : this.pinchRatio + ma * (rawPinch - this.pinchRatio);
-    this.fistCurlRatio =
-      this.fistCurlRatio === null ? avgTipRatio : this.fistCurlRatio + ma * (avgTipRatio - this.fistCurlRatio);
-
-    const ext = this.updateFingerExtension(landmarks, worldLandmarks);
-    const allFourExtended = ext[0] && ext[1] && ext[2] && ext[3];
-    const isPistolRaw = ext[0] && !ext[1] && !ext[2] && !ext[3];
-    const isFistRaw =
-      this.combatPhase === 'ULT_CHARGING'
-        ? avgTipRatio < 1.38 && !allFourExtended
-        : avgTipRatio < 1.12 && !(ext[0] && !ext[1] && !ext[2] && !ext[3]);
-    const extendedCount = Number(ext[0]) + Number(ext[1]) + Number(ext[2]) + Number(ext[3]);
-    const isOpenPalmReleaseRaw =
-      (allFourExtended || extendedCount >= 3) && minTipRatio > 1.38 && spreadRatio > 0.78;
-
-    // ---------- 3. 全暂停选卡模式（1 / 2 / 3 指计数） ----------
+    // ---------- 3. 全暂停选卡模式（750ms 武装延迟 + 1 / 2 / 3 指计数） ----------
     if (upgradeModalOpen) {
       this.combatPhase = 'IDLE';
       this.ultChargeHoldMs = 0;
       this.fistCandidateMs = 0;
       this.pistolCancelMs = 0;
+      this.pendingUltRelease = false;
 
-      const rawCount = this.classifyFingerCount(ext);
-      this.fingerCountWindow.push(rawCount);
-      if (this.fingerCountWindow.length > VOTE_WINDOW_SIZE) this.fingerCountWindow.shift();
-      const votedCount = consensusVote<1 | 2 | 3 | null>(this.fingerCountWindow, this.lastVotedFingerCount);
-      this.lastVotedFingerCount = votedCount;
+      if (this.upgradeArmingMs > 0) {
+        this.upgradeArmingMs = Math.max(0, this.upgradeArmingMs - dtMs);
+        this.fingerCountWindow = [];
+        this.lastVotedFingerCount = null;
+        this.lockedFingerCount = null;
+        this.upgradeHoldMs = 0;
+        this.upgradeJitterMs = 0;
+        this.upgradeConsumedForCount = false;
+        return {
+          isHandTracked: true,
+          isTrackingGrace: false,
+          holdPosition: true,
+          reacquireCeasefire: false,
+          aimNormX: this.aimX,
+          aimNormY: this.aimY,
+          pinchRatio: this.pinchRatio,
+          fistCurlRatio: this.fistCurlRatio,
+          fistHoldMs: 0,
+          gesturePose: 'none',
+          basicAttack: false,
+          ultimate: false,
+          lostFrameElapsedMs: 0,
+          activeGesture: 'none',
+          ultCharging: false,
+          ultChargeHoldRatio: 0,
+          ultReadyToRelease: false,
+          moveSpeedWeight: 0,
+          confidence: rawConfidence,
+          detectedFingerCount: null,
+          upgradeConfirmProgress: 0,
+          upgradeConfirmedIndex: null,
+        };
+      }
+
+      if (isNewInference) {
+        const rawCount = this.classifyFingerCount(ext);
+        this.fingerCountWindow.push(rawCount);
+        if (this.fingerCountWindow.length > VOTE_WINDOW_SIZE) this.fingerCountWindow.shift();
+        this.lastVotedFingerCount = consensusVote<1 | 2 | 3 | null>(
+          this.fingerCountWindow,
+          this.lastVotedFingerCount,
+        );
+      }
+      const votedCount = this.lastVotedFingerCount;
 
       let confirmedIndex: 0 | 1 | 2 | null = null;
       if (votedCount !== null) {
@@ -532,18 +617,20 @@ export class GestureFilter {
       };
     }
 
-    // ---------- 4. 战斗 4 帧滑窗投票 + 迟滞状态机 ----------
-    const rawClass: RawCombatClass = isOpenPalmReleaseRaw
-      ? 'open_palm'
-      : isFistRaw
-        ? 'fist'
-        : isPistolRaw
-          ? 'pistol'
-          : 'other';
-    this.poseWindow.push(rawClass);
-    if (this.poseWindow.length > VOTE_WINDOW_SIZE) this.poseWindow.shift();
-    const votedClass = consensusVote<RawCombatClass>(this.poseWindow, this.lastVotedPose);
-    this.lastVotedPose = votedClass;
+    // ---------- 4. 战斗滑窗投票（仅新推理帧进窗）+ 迟滞状态机（逐帧推进计时） ----------
+    if (isNewInference) {
+      const rawClass: RawCombatClass = this.lastIsOpenPalmReleaseRaw
+        ? 'open_palm'
+        : isFistRaw
+          ? 'fist'
+          : isPistolRaw
+            ? 'pistol'
+            : 'other';
+      this.poseWindow.push(rawClass);
+      if (this.poseWindow.length > VOTE_WINDOW_SIZE) this.poseWindow.shift();
+      this.lastVotedPose = consensusVote<RawCombatClass>(this.poseWindow, this.lastVotedPose);
+    }
+    const votedClass = this.lastVotedPose;
 
     const ceasefire = nowMs < this.reacquireUntilMs;
     let ultimateTriggered = false;
@@ -551,28 +638,30 @@ export class GestureFilter {
     if (this.combatPhase === 'ULT_CHARGING') {
       this.ultChargeHoldMs += dtMs;
       const readyToRelease = this.ultChargeHoldMs >= ULT_READY_HOLD_MS;
+      const wantsRelease =
+        this.pendingUltRelease ||
+        (readyToRelease && (votedClass === 'open_palm' || this.lastIsOpenPalmReleaseRaw)) ||
+        this.ultChargeHoldMs >= ULT_OVERLOAD_MS;
 
       if (!ultEnergyFull) {
         // 能量已被外部消耗（例如调试面板强制放招）
         this.combatPhase = votedClass === 'pistol' ? 'AIM_FIRE' : 'IDLE';
         this.ultChargeHoldMs = 0;
         this.pistolCancelMs = 0;
-      } else if (readyToRelease && (votedClass === 'open_palm' || isOpenPalmReleaseRaw)) {
-        // 握拳蓄力 >= 250ms 后张开五指 -> 瞬发清屏大招
-        ultimateTriggered = !ceasefire;
-        this.palmReleaseFeedbackUntilMs = nowMs + PALM_RELEASE_FEEDBACK_MS;
-        this.combatPhase = 'AIM_FIRE';
-        this.ultChargeHoldMs = 0;
-        this.pistolCancelMs = 0;
-        this.fistCandidateMs = 0;
-      } else if (this.ultChargeHoldMs >= ULT_OVERLOAD_MS) {
-        // 持续蓄力 > 2.5s 自动过载释放，防止手酸卡死
-        ultimateTriggered = !ceasefire;
-        this.palmReleaseFeedbackUntilMs = nowMs + PALM_RELEASE_FEEDBACK_MS;
-        this.combatPhase = 'AIM_FIRE';
-        this.ultChargeHoldMs = 0;
-        this.pistolCancelMs = 0;
-        this.fistCandidateMs = 0;
+        this.pendingUltRelease = false;
+      } else if (wantsRelease) {
+        if (ceasefire) {
+          // 停火保护窗口内延后触发，绝不吞掉大招并白白清空蓄力
+          this.pendingUltRelease = true;
+        } else {
+          ultimateTriggered = true;
+          this.pendingUltRelease = false;
+          this.palmReleaseFeedbackUntilMs = nowMs + PALM_RELEASE_FEEDBACK_MS;
+          this.combatPhase = 'AIM_FIRE';
+          this.ultChargeHoldMs = 0;
+          this.pistolCancelMs = 0;
+          this.fistCandidateMs = 0;
+        }
       } else if (votedClass === 'pistol') {
         // 切回枪形保持 200ms -> 主动取消蓄力并保留能量
         this.pistolCancelMs += dtMs;
@@ -581,11 +670,13 @@ export class GestureFilter {
           this.ultChargeHoldMs = 0;
           this.pistolCancelMs = 0;
           this.fistCandidateMs = 0;
+          this.pendingUltRelease = false;
         }
       } else {
         this.pistolCancelMs = 0;
       }
     } else {
+      this.pendingUltRelease = false;
       // IDLE 或 AIM_FIRE 状态
       if (ultEnergyFull && votedClass === 'fist') {
         this.fistCandidateMs += dtMs;

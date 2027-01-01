@@ -17,6 +17,8 @@ export type HandednessLabel = 'Right' | 'Left' | 'Unknown';
 export interface HandTrackResult {
   /** 本帧是否执行了一次新的推理。 */
   fresh: boolean;
+  /** 单调递增推理帧序号，仅在新推理结果到达时递增。 */
+  frameSeq: number;
   /** 最新一次推理是否检测到手。 */
   detected: boolean;
   /** 最新一次推理的 21 个 2D 归一化关键点；未检测到时为 null。 */
@@ -27,6 +29,7 @@ export interface HandTrackResult {
   confidence: number;
   /** 选中手部的左右手标签。 */
   handedness: HandednessLabel;
+  /** 最近一次真实推理的时间戳（ms）。 */
   timestampMs: number;
 }
 
@@ -91,6 +94,8 @@ export class HandTracker {
   private lastConfidence = 0;
   private lastHandedness: HandednessLabel = 'Unknown';
   private lastDetected = false;
+  private frameSeq = 0;
+  private lastResultTimestampMs = 0;
   private lastAnchorX: number | null = null;
   private lastAnchorY: number | null = null;
   private delegateInUse: Delegate | null = null;
@@ -100,6 +105,9 @@ export class HandTracker {
   private lastInferMs = 0;
   private useWorker = false;
   private workerErrors = 0;
+  private bitmapResizeSupported = true;
+  private bitmapErrors = 0;
+  private fallbackInProgress = false;
 
   get ready(): boolean {
     return this.landmarker !== null || this.workerReady;
@@ -147,6 +155,14 @@ export class HandTracker {
           this.useWorker = true;
           this.delegateInUse = data.delegate;
           worker.onmessage = (resultEvent: MessageEvent) => this.onWorkerMessage(resultEvent);
+          worker.onerror = (errEvent: ErrorEvent) => {
+            console.warn('[handTracker] worker 运行期崩溃，回退主线程识别', errEvent.message);
+            this.fallbackToMainThread();
+          };
+          worker.onmessageerror = () => {
+            console.warn('[handTracker] worker 消息反序列化异常，回退主线程识别');
+            this.fallbackToMainThread();
+          };
           resolve(data.delegate);
         } else if (data.type === 'error') {
           window.clearTimeout(timer);
@@ -171,6 +187,7 @@ export class HandTracker {
   private onWorkerMessage(event: MessageEvent): void {
     const data = event.data as {
       type?: string;
+      timestampMs?: number;
       inferMs?: number;
       hands?: WorkerHand[];
       message?: string;
@@ -180,17 +197,27 @@ export class HandTracker {
       this.workerErrors += 1;
       console.warn('[handTracker] worker 推理失败', data.message);
       if (this.workerErrors >= 3) {
-        this.teardownWorker();
-        void this.createMainThread().catch((err: unknown) => {
-          console.warn('[handTracker] 主线程回退失败', err);
-        });
+        this.fallbackToMainThread();
       }
       return;
     }
     if (data.type !== 'result') return;
     this.workerErrors = 0;
     this.lastInferMs = data.inferMs ?? 0;
-    this.applyHands(data.hands ?? []);
+    this.applyHands(data.hands ?? [], data.timestampMs ?? performance.now());
+  }
+
+  private fallbackToMainThread(): void {
+    this.teardownWorker();
+    if (this.landmarker || this.fallbackInProgress) return;
+    this.fallbackInProgress = true;
+    void this.createMainThread()
+      .catch((err: unknown) => {
+        console.warn('[handTracker] 主线程回退失败', err);
+      })
+      .finally(() => {
+        this.fallbackInProgress = false;
+      });
   }
 
   private teardownWorker(): void {
@@ -205,42 +232,37 @@ export class HandTracker {
     this.useWorker = false;
     this.inferBusy = false;
     this.workerErrors = 0;
+    this.bitmapErrors = 0;
   }
 
   private async createMainThread(): Promise<Delegate> {
-    let fileset;
-    try {
-      fileset = await FilesetResolver.forVisionTasks(assetUrl('mediapipe/wasm'));
-    } catch {
-      fileset = await FilesetResolver.forVisionTasks(CDN_WASM);
-    }
-
-    const build = async (modelAssetPath: string, delegate: Delegate): Promise<HandLandmarker> =>
-      HandLandmarker.createFromOptions(fileset, {
-        baseOptions: { modelAssetPath, delegate },
-        runningMode: 'VIDEO',
-        numHands: 2,
-        minHandDetectionConfidence: 0.2,
-        minHandPresenceConfidence: 0.2,
-        minTrackingConfidence: 0.18,
-      });
-
+    const localWasm = assetUrl('mediapipe/wasm');
     const localModel = assetUrl('mediapipe/models/hand_landmarker.task');
-    const attempts: Array<[string, Delegate]> = [
-      [localModel, 'GPU'],
-      [localModel, 'CPU'],
-      [CDN_MODEL, 'GPU'],
-      [CDN_MODEL, 'CPU'],
+    // FilesetResolver.forVisionTasks 本身不发起网络请求，必须将 local/CDN WASM + 模型成对放入 createFromOptions 的 try/catch 中回退。
+    const attempts: Array<{ wasm: string; model: string; delegate: Delegate }> = [
+      { wasm: localWasm, model: localModel, delegate: 'GPU' },
+      { wasm: localWasm, model: localModel, delegate: 'CPU' },
+      { wasm: CDN_WASM, model: CDN_MODEL, delegate: 'GPU' },
+      { wasm: CDN_WASM, model: CDN_MODEL, delegate: 'CPU' },
     ];
     let lastError: unknown = null;
-    for (const [model, delegate] of attempts) {
+    for (const attempt of attempts) {
       try {
-        this.landmarker = await build(model, delegate);
-        this.delegateInUse = delegate;
-        return delegate;
+        const fileset = await FilesetResolver.forVisionTasks(attempt.wasm);
+        this.landmarker = await HandLandmarker.createFromOptions(fileset, {
+          baseOptions: { modelAssetPath: attempt.model, delegate: attempt.delegate },
+          runningMode: 'VIDEO',
+          numHands: 2,
+          minHandDetectionConfidence: 0.2,
+          minHandPresenceConfidence: 0.2,
+          minTrackingConfidence: 0.18,
+        });
+        this.delegateInUse = attempt.delegate;
+        return attempt.delegate;
       } catch (err) {
         lastError = err;
-        console.warn(`[handTracker] ${delegate} 初始化失败 (${model})`, err);
+        this.landmarker = null;
+        console.warn(`[handTracker] ${attempt.delegate} 初始化失败 (${attempt.wasm}, ${attempt.model})`, err);
       }
     }
     throw lastError instanceof Error ? lastError : new Error('手势识别模型加载失败');
@@ -290,12 +312,13 @@ export class HandTracker {
   latest(nowMs: number): HandTrackResult {
     return {
       fresh: false,
+      frameSeq: this.frameSeq,
       detected: this.lastDetected,
       landmarks: this.lastLandmarks,
       worldLandmarks: this.lastWorldLandmarks,
       confidence: this.lastConfidence,
       handedness: this.lastHandedness,
-      timestampMs: nowMs,
+      timestampMs: this.lastResultTimestampMs || nowMs,
     };
   }
 
@@ -307,7 +330,9 @@ export class HandTracker {
     return base;
   }
 
-  private applyHands(hands: WorkerHand[]): void {
+  private applyHands(hands: WorkerHand[], timestampMs: number): void {
+    this.frameSeq += 1;
+    this.lastResultTimestampMs = timestampMs;
     if (hands.length === 0) {
       this.lastDetected = false;
       this.lastLandmarks = null;
@@ -334,6 +359,21 @@ export class HandTracker {
     }
   }
 
+  private captureVideoBitmap(video: HTMLVideoElement): Promise<ImageBitmap> {
+    if (!this.bitmapResizeSupported) {
+      return createImageBitmap(video);
+    }
+    return createImageBitmap(video, {
+      resizeWidth: INFER_WIDTH,
+      resizeHeight: INFER_HEIGHT,
+      resizeQuality: 'low',
+    }).catch(() => {
+      // Safari 等浏览器不支持 createImageBitmap 的 resize 选项时自动降级为无缩放抓帧
+      this.bitmapResizeSupported = false;
+      return createImageBitmap(video);
+    });
+  }
+
   /** 对 video 当前帧做推理。Worker 忙碌时直接丢帧，绝不排队。 */
   detect(video: HTMLVideoElement, nowMs: number): HandTrackResult {
     const reusable = this.latest(nowMs);
@@ -346,12 +386,9 @@ export class HandTracker {
       this.lastDetectMs = nowMs;
       this.lastVideoTime = video.currentTime;
       this.inferBusy = true;
-      void createImageBitmap(video, {
-        resizeWidth: INFER_WIDTH,
-        resizeHeight: INFER_HEIGHT,
-        resizeQuality: 'low',
-      })
+      void this.captureVideoBitmap(video)
         .then((bitmap) => {
+          this.bitmapErrors = 0;
           if (!this.worker || !this.useWorker) {
             bitmap.close();
             this.inferBusy = false;
@@ -361,6 +398,11 @@ export class HandTracker {
         })
         .catch(() => {
           this.inferBusy = false;
+          this.bitmapErrors += 1;
+          if (this.bitmapErrors >= 3) {
+            console.warn('[handTracker] createImageBitmap 不可用，回退主线程识别');
+            this.fallbackToMainThread();
+          }
         });
       return reusable;
     }
@@ -382,7 +424,7 @@ export class HandTracker {
           score: category?.score ?? 0.9,
         };
       });
-      this.applyHands(hands);
+      this.applyHands(hands, nowMs);
     } catch (err) {
       console.warn('[handTracker] detectForVideo 失败', err);
       return reusable;
@@ -390,12 +432,13 @@ export class HandTracker {
     this.lastInferMs = performance.now() - started;
     return {
       fresh: true,
+      frameSeq: this.frameSeq,
       detected: this.lastDetected,
       landmarks: this.lastLandmarks,
       worldLandmarks: this.lastWorldLandmarks,
       confidence: this.lastConfidence,
       handedness: this.lastHandedness,
-      timestampMs: nowMs,
+      timestampMs: this.lastResultTimestampMs || nowMs,
     };
   }
 
@@ -407,6 +450,7 @@ export class HandTracker {
     this.lastConfidence = 0;
     this.lastHandedness = 'Unknown';
     this.lastDetected = false;
+    this.lastResultTimestampMs = 0;
     this.lastAnchorX = null;
     this.lastAnchorY = null;
   }

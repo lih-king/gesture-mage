@@ -18,6 +18,7 @@ import type {
   UpgradeCardOption,
   WaveConfig,
 } from '../types/game';
+import { resetAnimeVfx } from './animeVfx';
 import { floatingTextCap, particleCap, shockwaveCap, sparkCap } from './perfCaps';
 
 export const TUTORIAL_STORAGE_KEY = 'mage_tutorial_done';
@@ -833,6 +834,7 @@ export function resetRun(
   cfg: GameConfigV2,
   opts: { replayTutorial?: boolean; inputMode?: 'gesture' | 'mouse_keyboard' } = {},
 ): void {
+  resetAnimeVfx();
   world.phase = 'playing';
   world.player.x = world.width * 0.5;
   world.player.y = world.height * 0.75;
@@ -1030,7 +1032,8 @@ function firePlayerBasic(world: World, cfg: GameConfigV2): void {
   const p = world.player;
   const multiStacks = getUpgradeCount(world, 'multi_orb');
   const pierceStacks = getUpgradeCount(world, 'pierce_ray');
-  const overdriveActive = getUpgradeCount(world, 'overdrive_combo') > 0 && world.combo >= 15;
+  const overdriveStacks = getUpgradeCount(world, 'overdrive_combo');
+  const overdriveActive = overdriveStacks > 0 && world.combo >= 15;
   const frenzyActive = world.frenzySec > 0;
 
   // 自动索敌最近目标（Boss 水晶优先度与普通敌人一致，距离最近即可）
@@ -1070,7 +1073,7 @@ function firePlayerBasic(world: World, cfg: GameConfigV2): void {
   }
 
   let cooldown = cfg.player.basicCooldownMs;
-  if (overdriveActive) cooldown /= 1.35;
+  if (overdriveActive) cooldown /= 1.35 + (overdriveStacks - 1) * 0.15;
   if (frenzyActive) cooldown /= 1.45;
   world.basicCooldownMs = Math.max(55, cooldown);
   world.muzzleFlashMs = 85;
@@ -1132,39 +1135,6 @@ function updateTutorial(world: World, cfg: GameConfigV2, rawDt: number, prevX: n
       if (tut.stepHoldSec >= 0.45) {
         completeTutorial(world, cfg, false);
       }
-    }
-  }
-}
-
-export function updateUpgradeModalHover(world: World, cfg: GameConfigV2, input: InputFrame, rawDt: number): void {
-  const modal = world.upgradeModal;
-  if (!modal.open || modal.options.length === 0) return;
-
-  // 手势模式或鼠标悬停在卡片区时，按横坐标三等分定位悬停卡
-  const inVerticalBand = input.aimNormY >= 0.16 && input.aimNormY <= 0.9;
-  let idx: number | null = null;
-  if (inVerticalBand && (input.source === 'gesture' || input.isHandTracked)) {
-    if (input.aimNormX < 0.36) idx = 0;
-    else if (input.aimNormX < 0.64) idx = 1;
-    else idx = 2;
-    if (idx >= modal.options.length) idx = modal.options.length - 1;
-  }
-
-  if (idx === null) {
-    modal.hoverIndex = null;
-    modal.hoverProgress = 0;
-    return;
-  }
-
-  if (modal.hoverIndex !== idx) {
-    modal.hoverIndex = idx;
-    modal.hoverProgress = 0;
-  } else {
-    const confirmSec = Math.max(0.4, cfg.upgradeHoverConfirmMs / 1000);
-    modal.hoverProgress = clamp(modal.hoverProgress + rawDt / confirmSec, 0, 1);
-    if (modal.hoverProgress >= 1) {
-      const chosen = modal.options[idx];
-      if (chosen) applyUpgradeSelection(world, chosen.id);
     }
   }
 }

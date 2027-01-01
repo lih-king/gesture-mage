@@ -96,8 +96,16 @@ async function openCameraStream(): Promise<MediaStream> {
   throw lastError instanceof Error ? lastError : new Error('摄像头初始化失败');
 }
 
+export interface StartCameraOptions {
+  /** 摄像头轨道意外断开（如拔出设备、系统抢占）时的回调。 */
+  onEnded?: () => void;
+}
+
 /** 打开轻量高帧率摄像头并绑定到 video 元素；失败时抛出 CameraError。 */
-export async function startCamera(video: HTMLVideoElement): Promise<CameraSession> {
+export async function startCamera(
+  video: HTMLVideoElement,
+  opts?: StartCameraOptions,
+): Promise<CameraSession> {
   if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
     throw new CameraError('unsupported', '当前环境不支持摄像头访问（需要 HTTPS 或 localhost）');
   }
@@ -122,10 +130,30 @@ export async function startCamera(video: HTMLVideoElement): Promise<CameraSessio
     throw new CameraError('unknown', describeCameraError(err));
   }
 
+  let stoppedByUser = false;
+  let endedNotified = false;
+  const videoTracks = stream.getVideoTracks();
+  const onTrackEnded = (): void => {
+    if (stoppedByUser || endedNotified) return;
+    endedNotified = true;
+    for (const track of videoTracks) {
+      track.removeEventListener('ended', onTrackEnded);
+    }
+    if (video.srcObject === stream) video.srcObject = null;
+    opts?.onEnded?.();
+  };
+  for (const track of videoTracks) {
+    track.addEventListener('ended', onTrackEnded);
+  }
+
   return {
     stream,
     video,
     stop(): void {
+      stoppedByUser = true;
+      for (const track of videoTracks) {
+        track.removeEventListener('ended', onTrackEnded);
+      }
       stream.getTracks().forEach((track) => track.stop());
       if (video.srcObject === stream) video.srcObject = null;
     },
